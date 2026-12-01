@@ -1,22 +1,36 @@
 package com.myanim.kondi.ui.animecix
 
+import com.myanim.kondi.ui.common.ShimmerBox
+
+import android.util.Log
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import android.util.Log
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -24,270 +38,479 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.myanim.kondi.data.animecix.AnimecixTitle
 import com.myanim.kondi.data.animecix.AnimecixVideo
-import com.myanim.kondi.ui.common.*
-import com.myanim.kondi.ui.download.DownloadsTab
-import com.myanim.kondi.ui.download.StorageTab
 import com.myanim.kondi.ui.theme.*
 
+private val AnimePurple = Color(0xFF8B5CF6)
+private val DarkCardBg = Color(0xFF13141F)
+private val DarkSurfaceAlt = Color(0xFF181926)
+private val DarkCardBorder = Color(0xFF26283D)
+
+/**
+ * Sıfırdan tasarlanmış sade, hızlı ve modern AnimeciX Ekranı
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: AnimecixViewModel,
     onAnimeClick: (Int) -> Unit,
     onVideoClick: (String, String) -> Unit,
-    onStorageClick: () -> Unit,
+    onStorageClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
-    /** İndirilen yerel videoyu oynatıcıda açar. */
+    onHentaizmClick: () -> Unit = {},
+    onHubClick: () -> Unit = {},
+    onBackClick: (() -> Unit)? = null,
     onPlayDownload: (path: String, title: String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     val episodes by viewModel.latestEpisodes.collectAsStateWithLifecycle()
-    val watchHistory by viewModel.watchHistory.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val isSearchLoading by viewModel.isSearchLoading.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var showStorage by remember { mutableStateOf(false) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Son Bölümler, 1: Keşfet/Arama, 2: Favoriler
 
-    // Debounced search
+    BackHandler {
+        when {
+            isSearchActive || searchQuery.isNotBlank() -> {
+                isSearchActive = false
+                searchQuery = ""
+                viewModel.clearSearch()
+            }
+            selectedTab != 0 -> {
+                selectedTab = 0
+            }
+            else -> {
+                onBackClick?.invoke()
+            }
+        }
+    }
+
+    // Debounced Search
     LaunchedEffect(searchQuery) {
-        if (searchQuery.isNotBlank()) {
-            kotlinx.coroutines.delay(500L)
-            viewModel.search(searchQuery)
+        val trimmed = searchQuery.trim()
+        if (trimmed.length >= 2) {
+            kotlinx.coroutines.delay(350L)
+            viewModel.search(trimmed)
+            selectedTab = 1
+        } else if (trimmed.isEmpty()) {
+            viewModel.clearSearch()
         }
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = Background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(HeroGradient),
-                            contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceBackground)
+            ) {
+                TopAppBar(
+                    navigationIcon = {
+                        if (onBackClick != null) {
+                            IconButton(onClick = onBackClick) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Geri",
+                                    tint = TextPrimary
+                                )
+                            }
+                        }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AnimePurple),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Text(
-                                text = "K",
-                                color = Color.White,
+                                text = "AnimeciX",
+                                color = TextPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Kondi",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = OnSurface
-                            )
-                            Text(
-                                text = "Anime & İndirme",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
+                    },
+                    actions = {
+                        IconButton(onClick = { isSearchActive = !isSearchActive }) {
+                            Icon(
+                                imageVector = if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Arama",
+                                tint = if (isSearchActive) AnimePurple else TextPrimary
                             )
                         }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onStorageClick) {
-                        Icon(
-                            imageVector = Icons.Default.Storage,
-                            contentDescription = "Depolama",
-                            tint = OnSurface
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            // Ayarlar sekmesine geç. Dış navigasyon "Uygulama Ayarları"
-                            // listesinden yapılır; burada çift yönlendirme olmasın.
-                            selectedTab = 4
-                            searchQuery = ""
-                            viewModel.clearSearch()
+                        IconButton(onClick = { viewModel.retryLatestEpisodes() }) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Yenile",
+                                tint = TextPrimary
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Ayarlar",
-                            tint = OnSurface
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SurfaceCard
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceBackground)
                 )
-            )
-        },
-        bottomBar = {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = SurfaceCard,
-                shadowElevation = 12.dp
-            ) {
+
+                // Açılır Arama Kutusu
+                AnimatedVisibility(
+                    visible = isSearchActive,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        placeholder = {
+                            Text(
+                                text = "Anime veya bölüm ara...",
+                                color = TextSecondary.copy(alpha = 0.6f),
+                                fontSize = 13.sp
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = AnimePurple, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = {
+                                    searchQuery = ""
+                                    viewModel.clearSearch()
+                                }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Temizle", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = DarkSurfaceAlt,
+                            unfocusedContainerColor = DarkSurfaceAlt,
+                            focusedBorderColor = AnimePurple,
+                            unfocusedBorderColor = DarkCardBorder,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                }
+
+                // Sade Sekme Hapları (Tab Pills)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    BottomNavItem(
-                        selected = selectedTab == 0,
-                        icon = Icons.Default.Home,
-                        label = "Ana Sayfa",
-                        onClick = { selectedTab = 0; searchQuery = ""; viewModel.clearSearch() }
+                    AnimeTabPill(
+                        label = "Son Bölümler",
+                        count = episodes.size,
+                        isSelected = selectedTab == 0,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = 0 }
                     )
-                    BottomNavItem(
-                        selected = selectedTab == 1,
-                        icon = Icons.Default.Search,
-                        label = "Arama",
-                        onClick = { selectedTab = 1; searchQuery = ""; viewModel.clearSearch() }
+
+                    AnimeTabPill(
+                        label = if (searchQuery.isNotBlank()) "Arama (${searchResults.size})" else "Keşfet",
+                        count = if (searchQuery.isNotBlank()) searchResults.size else 0,
+                        isSelected = selectedTab == 1,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = 1 }
                     )
-                    BottomNavItem(
-                        selected = selectedTab == 2,
-                        icon = Icons.Default.Favorite,
+
+                    AnimeTabPill(
                         label = "Favoriler",
-                        onClick = { selectedTab = 2; searchQuery = ""; viewModel.clearSearch() }
-                    )
-                    BottomNavItem(
-                        selected = selectedTab == 3,
-                        icon = Icons.Default.DownloadDone,
-                        label = "İndirilenler",
-                        onClick = { selectedTab = 3; searchQuery = ""; viewModel.clearSearch() }
-                    )
-                    BottomNavItem(
-                        selected = selectedTab == 4,
-                        icon = Icons.Default.Settings,
-                        label = "Ayarlar",
-                        onClick = { selectedTab = 4; searchQuery = ""; viewModel.clearSearch() }
+                        count = favorites.size,
+                        isSelected = selectedTab == 2,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTab = 2 }
                     )
                 }
+
+                HorizontalDivider(color = DarkCardBorder.copy(alpha = 0.5f), thickness = 0.8.dp)
             }
-        }
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+        },
+        containerColor = SurfaceBackground,
+        modifier = Modifier.fillMaxSize()
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
             when (selectedTab) {
-                0 -> HomeTab(
-                    viewModel = viewModel,
-                    episodes = episodes,
-                    watchHistory = watchHistory,
-                    isLoading = isLoading,
-                    errorMessage = errorMessage,
-                    onAnimeClick = onAnimeClick,
-                    onVideoClick = onVideoClick
-                )
-                1 -> SearchTab(
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    searchResults = viewModel.searchResults.collectAsState().value,
-                    isSearchLoading = viewModel.isSearchLoading.collectAsState().value,
-                    onAnimeClick = onAnimeClick
-                )
-                2 -> FavoritesTab(
-                    favorites = viewModel.favorites.collectAsState().value,
-                    onAnimeClick = onAnimeClick
-                )
-                3 -> DownloadsTab(
-                    onItemClick = { Log.d("HomeScreen", "İndirme detayına tıklandı") },
-                    onPlay = { item -> onPlayDownload(item.filePath, item.title) }
-                )
-                4 -> SettingsTab(
-                    onStorageClick = { showStorage = true },
-                    onSettingsClick = onSettingsClick
-                )
-            }
-
-            if (showStorage) {
-                StorageTab(
-                    modifier = Modifier.fillMaxSize(),
-                    onClose = { showStorage = false }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun HomeTab(
-    viewModel: AnimecixViewModel,
-    episodes: List<AnimecixVideo>,
-    watchHistory: List<com.myanim.kondi.data.local.WatchHistory>,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onAnimeClick: (Int) -> Unit,
-    onVideoClick: (String, String) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (errorMessage != null && episodes.isEmpty()) {
-            ErrorState(message = errorMessage ?: "Bilinmeyen hata", onRetry = { viewModel.retryLatestEpisodes() })
-        } else if (isLoading && episodes.isEmpty()) {
-            LoadingState()
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp)
-            ) {
-                // Hero banner
-                item {
-                    HeroBanner(
-                        episodeCount = episodes.size,
-                        historyCount = watchHistory.size
-                    )
-                }
-
-                // Continue Watching
-                if (watchHistory.isNotEmpty()) {
-                    item {
-                        SectionHeader(title = "İzlemeye Devam Et")
-                    }
-                    item {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp)
+                0 -> {
+                    // --- SON EKLENEN BÖLÜMLER (2 SÜTUNLU AFİŞ IZGARASI) ---
+                    if (isLoading && episodes.isEmpty()) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            items(watchHistory, key = { it.videoUrl }) { history ->
-                                ContinueWatchingItem(
-                                    title = history.title,
-                                    posterUrl = history.posterUrl,
-                                    onClick = { onVideoClick(history.videoUrl, history.title) }
+                            items(6) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth().aspectRatio(0.7f), shape = RoundedCornerShape(12.dp))
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth(0.85f).height(14.dp), shape = RoundedCornerShape(4.dp))
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth(0.5f).height(12.dp), shape = RoundedCornerShape(4.dp))
+                                }
+                            }
+                        }
+                    } else if (episodes.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Bölüm bulunamadı", color = TextSecondary, fontSize = 13.sp)
+                        }
+                    } else {
+                        val gridState = rememberLazyGridState()
+                        val lastVisibleItemIndex by remember {
+                            derivedStateOf {
+                                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            }
+                        }
+
+                        LaunchedEffect(lastVisibleItemIndex, episodes.size) {
+                            val total = episodes.size
+                            if (total > 0 && lastVisibleItemIndex >= total - 4 && !isLoading) {
+                                viewModel.loadMoreLatest()
+                            }
+                        }
+
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(
+                                episodes,
+                                key = { index, it -> "${it.url ?: it.animeId ?: 0}_${it.seasonNumber ?: 1}_${it.episodeNumber ?: 0}_$index" }
+                            ) { _, video ->
+                                AnimeEpisodeGridCard(
+                                    video = video,
+                                    onClick = {
+                                        val id = video.animeId
+                                        if (id != null && id > 0) {
+                                            onAnimeClick(id)
+                                        } else if (!video.url.isNullOrBlank()) {
+                                            onVideoClick(video.url ?: "", video.name ?: "Anime")
+                                        }
+                                    },
+                                    onPlayClick = {
+                                        if (!video.url.isNullOrBlank()) {
+                                            onVideoClick(video.url ?: "", video.name ?: "Anime")
+                                        } else {
+                                            val id = video.animeId
+                                            if (id != null && id > 0) {
+                                                onAnimeClick(id)
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
                     }
                 }
 
-                // Latest Episodes
-                item {
-                    SectionHeader(title = "Son Eklenen Bölümler")
-                }
-                if (isLoading && episodes.isEmpty()) {
-                    item {
-                        LoadingState(message = "Bölümler yükleniyor...")
-                    }
-                } else {
-                    items(episodes, key = { it.url ?: it.name ?: it.hashCode().toString() }) { video ->
-                        EpisodeItem(
-                            title = video.name ?: "Bilinmeyen Anime",
-                            episodeNumber = video.episodeNumber ?: 0,
-                            posterUrl = video.poster,
-                            onClick = { video.animeId?.let(onAnimeClick) }
-                        )
-                    }
-                    if (isLoading) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                contentAlignment = Alignment.Center
+                1 -> {
+                    // --- ARAMA / KEŞFET SONUÇLARI ---
+                    if (isSearchLoading) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(6) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth().aspectRatio(0.7f), shape = RoundedCornerShape(12.dp))
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth(0.85f).height(14.dp), shape = RoundedCornerShape(4.dp))
+                                    ShimmerBox(modifier = Modifier.fillMaxWidth(0.5f).height(12.dp), shape = RoundedCornerShape(4.dp))
+                                }
+                            }
+                        }
+                    } else if (searchResults.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(24.dp)
                             ) {
-                                CircularProgressIndicator(color = Primary)
+                                Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(36.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) "Aradığınız anime bulunamadı" else "Anime aramak için yukarıdaki kutuyu kullanın",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(searchResults, key = { index, it -> "${it.id ?: it.name.hashCode()}_$index" }) { _, title ->
+                                AnimeTitleCard(
+                                    title = title,
+                                    onClick = {
+                                        val id = title.id
+                                        if (id != null && id > 0) {
+                                            onAnimeClick(id)
+                                        }
+                                    }
+                                )
                             }
                         }
                     }
+                }
+
+                2 -> {
+                    // --- FAVORİLERİM ---
+                    if (favorites.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(36.dp))
+                                Text(
+                                    text = "Henüz favorilere eklenmiş anime yok",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(favorites, key = { index, fav -> "${fav.url}_$index" }) { _, fav ->
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val id = fav.animeId
+                                            if (id != null && id > 0) {
+                                                onAnimeClick(id)
+                                            } else if (fav.url.isNotBlank()) {
+                                                onVideoClick(fav.url, fav.title)
+                                            }
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                                    border = BorderStroke(1.dp, DarkCardBorder)
+                                ) {
+                                    Column {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.7f)
+                                                .background(Color.Black)
+                                        ) {
+                                            AsyncImage(
+                                                model = fav.posterUrl,
+                                                contentDescription = fav.title,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        }
+                                        Text(
+                                            text = fav.title,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimeTabPill(
+    label: String,
+    count: Int,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) DarkSurfaceAlt else DarkCardBg
+        ),
+        border = BorderStroke(
+            1.dp,
+            if (isSelected) AnimePurple.copy(alpha = 0.7f) else DarkCardBorder
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp, horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = label,
+                color = if (isSelected) TextPrimary else TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+            )
+            if (count > 0 && isSelected) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(AnimePurple)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = count.toString(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -295,399 +518,130 @@ fun HomeTab(
 }
 
 /**
- * Ana ekranın en üstündeki marka banner'ı.
- * Marka gradyanı + canlı istatistik kutucukları ile ekranı zenginleştirir.
+ * 2 sütunlu bölüm ızgara kartı
  */
 @Composable
-private fun HeroBanner(
-    episodeCount: Int,
-    historyCount: Int
+private fun AnimeEpisodeGridCard(
+    video: AnimecixVideo,
+    onClick: () -> Unit,
+    onPlayClick: () -> Unit
 ) {
-    Box(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(HeroGradient)
-            .padding(20.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+        border = BorderStroke(1.dp, DarkCardBorder.copy(alpha = 0.7f))
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f)
+                    .background(Color.Black)
+            ) {
+                AsyncImage(
+                    model = video.poster,
+                    contentDescription = video.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+
+                // Bölüm Rozeti
+                val epNum = video.episodeNumber ?: 0
+                val seasonNum = video.seasonNumber ?: 1
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.20f)),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.8f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (seasonNum > 1) "S$seasonNum • Bölüm $epNum" else "Bölüm $epNum",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Hızlı Oynat Butonu
+                IconButton(
+                    onClick = onPlayClick,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(AnimePurple.copy(alpha = 0.9f))
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
+                        contentDescription = "İzle",
                         tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Anime'ler keşfet",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Bölümleri takip et, tek dokunuşla indir",
-                        color = Color.White.copy(alpha = 0.80f),
-                        style = MaterialTheme.typography.bodySmall
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HeroStat(
-                    icon = Icons.Default.Movie,
-                    value = episodeCount.toString(),
-                    label = "Yeni bölüm",
-                    modifier = Modifier.weight(1f)
-                )
-                HeroStat(
-                    icon = Icons.Default.History,
-                    value = historyCount.toString(),
-                    label = "İzleme geçmişi",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeroStat(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.16f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column {
+            // Anime Başlığı
             Text(
-                text = value,
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = label,
-                color = Color.White.copy(alpha = 0.78f),
-                style = MaterialTheme.typography.labelSmall
-            )
-        }
-    }
-}
-
-@Composable
-fun SearchTab(
-    searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
-    searchResults: List<AnimecixTitle>,
-    isSearchLoading: Boolean,
-    onAnimeClick: (Int) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        SimpleTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            label = "Anime Ara",
-            leadingIcon = Icons.Default.Search,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
-
-        if (searchQuery.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (searchResults.isNotEmpty()) "${searchResults.size} sonuç bulundu" else "Sonuç bulunamadı",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
-                )
-            }
-        }
-
-        if (isSearchLoading && searchResults.isEmpty()) {
-            LoadingState()
-        } else if (searchResults.isEmpty() && searchQuery.isNotEmpty()) {
-            EmptyState(
-                title = "Sonuç bulunamadı",
-                subtitle = "Başka bir kelime deneyin"
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp)
-            ) {
-                items(searchResults, key = { it.id?.toString() ?: it.name ?: it.hashCode().toString() }) { item ->
-                    SearchResultItem(
-                        title = item.name ?: "Bilinmeyen Anime",
-                        posterUrl = item.poster,
-                        onClick = { item.id?.let(onAnimeClick) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FavoritesTab(
-    favorites: List<com.myanim.kondi.data.local.Favorite>,
-    onAnimeClick: (Int) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (favorites.isEmpty()) {
-            EmptyState(
-                icon = Icons.Default.FavoriteBorder,
-                title = "Henüz favori yok",
-                subtitle = "İçerikleri favorilere ekleyebilirsiniz"
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp)
-            ) {
-                items(favorites, key = { it.url }) { favorite ->
-                    FavoriteItem(
-                        title = favorite.title,
-                        posterUrl = favorite.posterUrl,
-                        animeId = favorite.animeId ?: 0,
-                        onClick = { onAnimeClick(favorite.animeId ?: 0) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SettingsTab(
-    onStorageClick: () -> Unit,
-    onSettingsClick: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        SectionHeader(title = "Ayarlar")
-        SimpleCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Column {
-                SimpleListItem(
-                    leading = { Icon(Icons.Default.Storage, contentDescription = null) },
-                    title = { Text("Depolama Yönetimi", color = TextPrimary) },
-                    subtitle = {
-                        Text(
-                            "İndirilen ve önbellek dosyalarını temizle",
-                            color = TextSecondary,
-                            fontSize = 13.sp
-                        )
-                    },
-                    onClick = onStorageClick
-                )
-                SimpleDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                SimpleListItem(
-                    leading = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    title = { Text("Uygulama Ayarları", color = TextPrimary) },
-                    subtitle = {
-                        Text(
-                            "İndirme, sunucu ve uygulama tercihleri",
-                            color = TextSecondary,
-                            fontSize = 13.sp
-                        )
-                    },
-                    onClick = onSettingsClick
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun ContinueWatchingItem(
-    title: String,
-    posterUrl: String?,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .width(140.dp)
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-    ) {
-        AnimePoster(url = posterUrl, size = 160.dp)
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextPrimary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun EpisodeItem(
-    title: String,
-    episodeNumber: Int,
-    posterUrl: String?,
-    onClick: () -> Unit
-) {
-    SimpleCard(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        onClick = onClick
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimePoster(url = posterUrl, size = 80.dp)
-            Spacer(modifier = Modifier.width(16.dp))
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Bölüm $episodeNumber",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SearchResultItem(
-    title: String,
-    posterUrl: String?,
-    onClick: () -> Unit
-) {
-    SimpleCard(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        onClick = onClick
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimePoster(url = posterUrl, size = 80.dp)
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                text = video.name ?: "Anime",
                 color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
             )
         }
     }
 }
 
+/**
+ * Arama / Keşfet ızgara kartı
+ */
 @Composable
-fun FavoriteItem(
-    title: String,
-    posterUrl: String?,
-    animeId: Int,
+private fun AnimeTitleCard(
+    title: AnimecixTitle,
     onClick: () -> Unit
 ) {
-    SimpleCard(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        onClick = onClick
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+        border = BorderStroke(1.dp, DarkCardBorder.copy(alpha = 0.7f))
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimePoster(url = posterUrl, size = 80.dp)
-            Spacer(modifier = Modifier.width(16.dp))
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Icon(
-                    imageVector = Icons.Default.Favorite,
-                    contentDescription = "Favori",
-                    tint = Color.Red,
-                    modifier = Modifier.size(16.dp)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.7f)
+                    .background(Color.Black)
+            ) {
+                AsyncImage(
+                    model = title.poster,
+                    contentDescription = title.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
                 )
             }
-        }
-    }
-}
 
-@Composable
-fun BottomNavItem(
-    selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        // Seçili sekme için marka renginde yuvarlak dolgu
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (selected) PrimaryContainer else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (selected) Primary else TextSecondary,
-                modifier = Modifier.size(22.dp)
+            Text(
+                text = title.name ?: "Anime",
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
             )
         }
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Primary else TextSecondary,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-        )
     }
 }

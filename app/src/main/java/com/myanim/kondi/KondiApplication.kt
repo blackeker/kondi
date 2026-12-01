@@ -33,6 +33,8 @@ class KondiApplication : Application(), ImageLoaderFactory {
 
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
+            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+            .allowHardware(true)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -41,10 +43,10 @@ class KondiApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(this.cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(100L * 1024 * 1024) // Increased to 100MB
+                    .maxSizeBytes(100L * 1024 * 1024) // 100MB
                     .build()
             }
-            .crossfade(true)
+            .crossfade(false) // Kapalı olması liste kaydırmada FPS düşüşünü önler
             .respectCacheHeaders(false)
             .build()
     }
@@ -64,8 +66,7 @@ class KondiApplication : Application(), ImageLoaderFactory {
         if (com.myanim.kondi.BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
         }
-        setupLogcatCapture()
-        setupCrashReporter()
+        com.myanim.kondi.util.AppLogger.init(this)
         initializeDatabase()
         setupBackgroundWork()
     }
@@ -147,10 +148,34 @@ class KondiApplication : Application(), ImageLoaderFactory {
         // Initialize Room database eagerly
         KondiDatabase.getDatabase(this)
         
-        // Initialize YoutubeDL
+        // Initialize YoutubeDL and FFmpeg
         try {
+            // Clean up obsolete python3.8 files from older youtubedl versions if present
+            try {
+                val ytdlDir = java.io.File(noBackupFilesDir, "youtubedl-android")
+                val py38 = java.io.File(ytdlDir, "packages/python/usr/lib/python3.8")
+                if (py38.exists()) {
+                    android.util.Log.i("KondiApplication", "Cleaning up obsolete python3.8 from youtubedl directory")
+                    ytdlDir.deleteRecursively()
+                }
+            } catch (_: Exception) {}
+
             com.yausername.youtubedl_android.YoutubeDL.getInstance().init(this)
             android.util.Log.d("KondiApplication", "YoutubeDL initialized successfully")
+            try {
+                com.yausername.ffmpeg.FFmpeg.getInstance().init(this)
+                android.util.Log.d("KondiApplication", "YoutubeDL FFmpeg initialized successfully")
+            } catch (fe: Exception) {
+                android.util.Log.w("KondiApplication", "YoutubeDL FFmpeg init skipped: ${fe.message}")
+            }
+            Thread {
+                try {
+                    val status = com.yausername.youtubedl_android.YoutubeDL.getInstance().updateYoutubeDL(this)
+                    android.util.Log.i("KondiApplication", "YoutubeDL update status: $status")
+                } catch (e: Exception) {
+                    android.util.Log.w("KondiApplication", "YoutubeDL auto-update skipped: ${e.message}")
+                }
+            }.start()
         } catch (e: Exception) {
             android.util.Log.e("KondiApplication", "Failed to initialize YoutubeDL: ${e.message}", e)
         }

@@ -17,7 +17,7 @@ import androidx.compose.ui.platform.LocalContext
  */
 @Composable
 fun KondiTheme(
-    darkTheme: Boolean = false,
+    darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

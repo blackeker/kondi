@@ -61,6 +61,7 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
 
     private var latestCurrentPage = 1
     private var isLatestLastPage = false
+    private var latestEpisodesJob: kotlinx.coroutines.Job? = null
 
     init {
         fetchLatestEpisodes()
@@ -69,7 +70,7 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
     private fun fetchLatestEpisodes() {
         if (_isLoading.value || isLatestLastPage) return
 
-        viewModelScope.launch {
+        latestEpisodesJob = viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
             try {
@@ -78,13 +79,15 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
                     isLatestLastPage = true
                 } else {
                     val combined = (_latestEpisodes.value + newEpisodes).distinctBy { 
-                        it.url ?: "${it.name}_${it.seasonNumber}_${it.episodeNumber}" 
+                        it.url ?: "${it.animeId}_${it.seasonNumber}_${it.episodeNumber}_${it.name}" 
                     }
                     _latestEpisodes.value = combined
                     latestCurrentPage++
                 }
             } catch (e: Exception) {
-                _errorMessage.value = "Hata oluştu: Son bölümler yüklenemedi."
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    _errorMessage.value = "Hata oluştu: Son bölümler yüklenemedi."
+                }
             } finally {
                 _isLoading.value = false
             }
@@ -94,6 +97,8 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
     fun loadMoreLatest() = fetchLatestEpisodes()
 
     fun retryLatestEpisodes() {
+        latestEpisodesJob?.cancel()
+        _isLoading.value = false
         latestCurrentPage = 1
         isLatestLastPage = false
         _latestEpisodes.value = emptyList()
@@ -143,12 +148,19 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
     private var searchCurrentPage = 1
     private var isSearchLastPage = false
     private var lastSearchQuery = ""
+    private var searchJob: kotlinx.coroutines.Job? = null
 
     fun search(query: String) {
-        if (query.isBlank()) return
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            clearSearch()
+            return
+        }
         
-        timber.log.Timber.d("Search initiated with query: $query")
-        lastSearchQuery = query
+        timber.log.Timber.d("Search initiated with query: $trimmed")
+        searchJob?.cancel()
+        _isSearchLoading.value = false
+        lastSearchQuery = trimmed
         searchCurrentPage = 1
         isSearchLastPage = false
         _searchResults.value = emptyList()
@@ -162,7 +174,7 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
         if (lastSearchQuery.isBlank()) return
         if (_isSearchLoading.value || isSearchLastPage) return
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             _isSearchLoading.value = true
             _errorMessage.value = null
             try {
@@ -172,23 +184,30 @@ class AnimecixViewModel(application: android.app.Application) : androidx.lifecyc
                     isSearchLastPage = true
                 } else {
                     val combined = (_searchResults.value + newItems).distinctBy {
-                        it.id?.toString() ?: it.name ?: it.hashCode().toString()
+                        it.id ?: it.name ?: it.hashCode().toString()
                     }
                     _searchResults.value = combined
                     timber.log.Timber.d("Updated search results state, total results: ${combined.size}")
                     searchCurrentPage++
                 }
             } catch (e: Exception) {
-                _errorMessage.value = "Arama sırasında bir hata oluştu."
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    _errorMessage.value = "Arama sırasında bir hata oluştu."
+                }
             } finally {
                 _isSearchLoading.value = false
             }
         }
     }
 
-    fun loadMoreSearch() = executeSearch()
+    fun loadMoreSearch() {
+        if (_isSearchLoading.value || isSearchLastPage || lastSearchQuery.isBlank()) return
+        executeSearch()
+    }
 
     fun clearSearch() {
+        searchJob?.cancel()
+        _isSearchLoading.value = false
         _searchResults.value = emptyList()
         _selectedCategory.value = null
         lastSearchQuery = ""

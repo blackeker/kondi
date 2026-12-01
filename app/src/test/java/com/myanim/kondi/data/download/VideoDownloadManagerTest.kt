@@ -22,12 +22,24 @@ class VideoDownloadManagerTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun `headers always contain user agent and requested with`() {
-        val headers = getHeadersForUrlInternal("https://example.com/video.mp4")
-        assertNotNull(headers["User-Agent"])
-        assertTrue(headers["User-Agent"]!!.isNotBlank())
-        assertEquals("com.kraptor.AnimeciX", headers["X-Requested-With"])
-        assertNotNull(headers["Referer"])
+    fun `headers always contain user agent and animecix url gets requested with`() {
+        val animeHeaders = getHeadersForUrlInternal("https://animecix.net/video.mp4")
+        assertNotNull(animeHeaders["User-Agent"])
+        assertTrue(animeHeaders["User-Agent"]!!.isNotBlank())
+        assertEquals("com.kraptor.AnimeciX", animeHeaders["X-Requested-With"])
+
+        val generalHeaders = getHeadersForUrlInternal("https://example.com/video.mp4")
+        assertNotNull(generalHeaders["User-Agent"])
+        assertFalse(generalHeaders.containsKey("X-Requested-With"))
+    }
+
+    @Test
+    fun `rapidrame urls get hdfilmcehennemi referer and cors headers`() {
+        val headers = getHeadersForUrlInternal("https://s231.rapidrame.com/hls2/master.m3u8")
+        assertEquals("https://www.hdfilmcehennemi.nl/", headers["Referer"])
+        assertEquals("https://www.hdfilmcehennemi.nl", headers["Origin"])
+        assertEquals("cors", headers["Sec-Fetch-Mode"])
+        assertFalse(headers.containsKey("X-Requested-With"))
     }
 
     @Test
@@ -43,9 +55,9 @@ class VideoDownloadManagerTest {
     }
 
     @Test
-    fun `unknown urls fall back to animecix referer`() {
+    fun `unknown urls fall back to host referer`() {
         val headers = getHeadersForUrlInternal("https://example.com/video.mp4")
-        assertEquals("https://animecix.net/", headers["Referer"])
+        assertEquals("https://example.com/", headers["Referer"])
     }
 
     @Test
@@ -58,9 +70,9 @@ class VideoDownloadManagerTest {
     @Test
     fun `host specific referer is not applied by false positive on path`() {
         // "tau" kelimesi yol içinde geçse bile (örn. "tautology.mp4") domain eşleşmesi
-        // yapılmamalı; referer varsayılan kalmalıdır.
+        // yapılmamalı; referer kendi host'u (veya varsayılan) kalmalıdır.
         val headers = getHeadersForUrlInternal("https://example.com/tautology.mp4")
-        assertEquals("https://animecix.net/", headers["Referer"])
+        assertEquals("https://example.com/", headers["Referer"])
     }
 
     // ------------------------------------------------------------------

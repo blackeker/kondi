@@ -58,6 +58,8 @@ class DownloadsViewModelTest {
         var failWith: Throwable? = null
     ) : DownloadManager {
         private val _downloadsFlow = MutableStateFlow(initial)
+        private val _speedsFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
+        private val _etasFlow = MutableStateFlow<Map<String, Long>>(emptyMap())
 
         // Hata senaryosu: getter hata fırlatarak akışa erişimi kırar; ViewModel
         // bu hatayı yakalayıp hata durumuna geçmelidir.
@@ -66,6 +68,12 @@ class DownloadsViewModelTest {
                 failWith?.let { throw it }
                 return _downloadsFlow
             }
+
+        override val speedsFlow: StateFlow<Map<String, Long>>
+            get() = _speedsFlow
+
+        override val etasFlow: StateFlow<Map<String, Long>>
+            get() = _etasFlow
 
         val cancelled = mutableListOf<String>()
         val retried = mutableListOf<String>()
@@ -77,6 +85,11 @@ class DownloadsViewModelTest {
 
         fun emit(items: List<Download>) {
             _downloadsFlow.value = items
+        }
+
+        fun emitSpeedAndEta(speeds: Map<String, Long>, etas: Map<String, Long>) {
+            _speedsFlow.value = speeds
+            _etasFlow.value = etas
         }
 
         override fun cancelDownload(id: String) { cancelled += id }
@@ -207,10 +220,28 @@ class DownloadsViewModelTest {
         }
 
     @Test
-    fun `onCleared releases the download manager`() = runTest(testDispatcher) {
-        val manager = TestDownloadManager(listOf(download()))
+    fun `speedsFlow and etasFlow are combined into ui download items`() = runTest(testDispatcher) {
+        val manager = TestDownloadManager(listOf(download(id = "1")))
         val viewModel = DownloadsViewModel(manager)
         advanceUntilIdle()
+
+        manager.emitSpeedAndEta(
+            speeds = mapOf("1" to 2_500_000L),
+            etas = mapOf("1" to 42L)
+        )
+        advanceUntilIdle()
+
+        val item = viewModel.downloads.value.single()
+        assertEquals(2_500_000L, item.speedBytesPerSec)
+        assertEquals(42L, item.etaSeconds)
+    }
+
+    @Test
+    fun `onCleared stops flow collection without destroying shared download manager`() = runTest(testDispatcher) {
+        val manager = TestDownloadManager(listOf(download(id = "1")))
+        val viewModel = DownloadsViewModel(manager)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.downloads.value.size)
 
         // ViewModel.clear() androidx tarafından internal; onCleared korumalı.
         // Test için reflection ile çağrılıyor.
@@ -219,7 +250,13 @@ class DownloadsViewModelTest {
         method.invoke(viewModel)
         advanceUntilIdle()
 
-        assertEquals("Manager temizlenmeli", true, manager.destroyCalled)
+        // Paylaşılan singleton manager arka plan indirmelerini sürdürmeli, destroy() çağrılmamalı.
+        assertEquals("Paylaşılan manager ekran kapanınca yok edilmemeli", false, manager.destroyCalled)
+
+        // Koleksiyon iptal edildiği için sonraki yayınlar UI state'ini güncellememeli.
+        manager.emit(listOf(download(id = "1"), download(id = "2")))
+        advanceUntilIdle()
+        assertEquals(1, viewModel.downloads.value.size)
         assertNull("İptal hata durumu üretmemeli", viewModel.error.value)
     }
 }

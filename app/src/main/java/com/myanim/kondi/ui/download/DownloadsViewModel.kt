@@ -8,35 +8,50 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class DownloadsViewModel(
     private val downloadManager: DownloadManager
 ) : ViewModel() {
 
-    // viewModelScope kullanılıyor: ViewModel yok edildiğinde tüm işler otomatik iptal edilir.
     private val _downloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val downloads: StateFlow<List<DownloadItem>> = _downloads.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    /** Aktif akış dinleyicisi. retry() çağrıldığında önceki dinleyici iptal edilir. */
     private var collectJob: Job? = null
 
     init {
         startCollecting()
+        cleanupDeletedFiles()
+    }
+
+    fun cleanupDeletedFiles() {
+        downloadManager.cleanupDeletedFiles()
     }
 
     private fun startCollecting() {
         collectJob?.cancel()
         collectJob = viewModelScope.launch {
             try {
-                downloadManager.downloadsFlow.collect { downloads ->
-                    _downloads.value = downloads.map { it.toDownloadItem() }
+                combine(
+                    downloadManager.downloadsFlow,
+                    downloadManager.speedsFlow,
+                    downloadManager.etasFlow
+                ) { downloads, speeds, etas ->
+                    downloads.map { d ->
+                        d.toDownloadItem().copy(
+                            speedBytesPerSec = speeds[d.id] ?: 0L,
+                            etaSeconds = etas[d.id] ?: -1L,
+                            queueOrder = d.queueOrder
+                        )
+                    }
+                }.collect { items ->
+                    _downloads.value = items
                 }
             } catch (e: CancellationException) {
-                // İptal bir hata değildir; ViewModel yok edildiğinde hata durumu gösterilmemeli.
                 throw e
             } catch (e: Exception) {
                 _error.value = "İndirilenler yüklenemedi: ${e.message}"
@@ -64,8 +79,38 @@ class DownloadsViewModel(
         downloadManager.deleteDownload(id)
     }
 
+    fun deleteDownloads(ids: Collection<String>) {
+        ids.forEach { downloadManager.deleteDownload(it) }
+    }
+
+    fun prioritizeDownload(id: String) {
+        downloadManager.prioritizeDownload(id)
+    }
+
+    fun moveQueueItemUp(id: String) {
+        downloadManager.moveQueueItemUp(id)
+    }
+
+    fun pauseAllDownloads() {
+        downloadManager.pauseAllDownloads()
+    }
+
+    fun resumeAllDownloads() {
+        downloadManager.resumeAllDownloads()
+    }
+
     fun clearAllCompleted() {
         downloadManager.clearAllCompleted()
+    }
+
+    fun clearQueue() {
+        downloadManager.clearQueue()
+    }
+
+    fun refreshAndScan() {
+        downloadManager.cleanupDeletedFiles()
+        downloadManager.scanExistingDownloads()
+        retry()
     }
 
     fun retry() {
@@ -76,11 +121,10 @@ class DownloadsViewModel(
     override fun onCleared() {
         super.onCleared()
         collectJob?.cancel()
-        downloadManager.destroy()
     }
 }
 
-private fun com.myanim.kondi.data.local.Download.toDownloadItem(): DownloadItem {
+internal fun com.myanim.kondi.data.local.Download.toDownloadItem(): DownloadItem {
     return DownloadItem(
         id = id,
         title = title,
@@ -90,7 +134,11 @@ private fun com.myanim.kondi.data.local.Download.toDownloadItem(): DownloadItem 
         downloadedBytes = downloadedBytes,
         createdAt = createdAt,
         errorMessage = errorMessage,
-        filePath = filePath
+        filePath = filePath,
+        speedBytesPerSec = 0L,
+        etaSeconds = -1L,
+        queueOrder = queueOrder,
+        source = source
     )
 }
 
@@ -103,6 +151,9 @@ data class DownloadItem(
     val downloadedBytes: Long,
     val createdAt: Long,
     val errorMessage: String? = null,
-    /** İndirilen dosyanın yolu (content:// URI veya mutlak dosya yolu). */
-    val filePath: String = ""
+    val filePath: String = "",
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L,
+    val queueOrder: Int = 0,
+    val source: String = "GENERAL"
 )

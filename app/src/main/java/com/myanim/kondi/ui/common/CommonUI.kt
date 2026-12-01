@@ -28,6 +28,30 @@ import com.myanim.kondi.ui.theme.*
  * Hata durumu ekranı - sade ve klasik
  */
 @Composable
+fun ShimmerItem(brush: androidx.compose.ui.graphics.Brush? = null) {
+    val activeBrush = brush ?: androidx.compose.ui.graphics.Brush.linearGradient(listOf(SurfaceElevated, SurfaceCard, SurfaceElevated))
+    Column(
+        modifier = Modifier
+            .padding(8.dp)
+            .fillMaxWidth()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .background(activeBrush, shape = RoundedCornerShape(12.dp))
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.7f)
+                .height(16.dp)
+                .background(activeBrush, shape = RoundedCornerShape(4.dp))
+        )
+    }
+}
+
+@Composable
 fun ErrorState(
     message: String,
     onRetry: () -> Unit,
@@ -149,16 +173,10 @@ fun SimpleCard(
     }
 
     Card(
-        modifier = modifier
-            .then(clickModifier)
-            .shadow(
-                elevation = 2.dp,
-                shape = RoundedCornerShape(16.dp),
-                ambientColor = Color.Black.copy(alpha = 0.05f),
-                spotColor = Color.Black.copy(alpha = 0.05f)
-            ),
+        modifier = modifier.then(clickModifier),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         content()

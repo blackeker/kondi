@@ -21,13 +21,32 @@ class VideoDownloadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        promoteToForeground()
         acquireLocks()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         promoteToForeground()
+
+        if (intent?.action == ACTION_STOP) {
+            releaseLocks()
+            try {
+                if (Build.VERSION.SDK_INT >= 24) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+            } catch (_: Exception) {}
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         acquireLocks()
-        return START_STICKY
+        try {
+            VideoDownloadManager.getInstance(applicationContext).triggerQueueProcessing()
+        } catch (_: Exception) {}
+        return START_NOT_STICKY
     }
 
     private fun acquireLocks() {
@@ -108,34 +127,26 @@ class VideoDownloadService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-        if (Build.VERSION.SDK_INT >= 29) {
-            try {
-            // Try with DATA_SYNC type first (Android 10+)
-            startForeground(FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+            }
         } catch (e: Exception) {
-            Timber.w(e, "Foreground start with DATA_SYNC type failed, trying without type")
+            Timber.w(e, "Foreground start with DATA_SYNC type failed, trying fallback without type")
             try {
                 startForeground(FOREGROUND_NOTIFICATION_ID, notification)
             } catch (e2: Exception) {
-                Timber.e(e2, "startForeground failed - stopping service")
-                // startForeground başarısız olursa servis arka planda çalışmaya devam eder
-                // ve Android 12+ tarafında "Context.startForegroundService() did not then call
-                // Service.startForeground()" hatasıyla uygulama çöker. Servis düzgünce
-                // durdurulmalı.
-                stopSelf()
-            }
-        }
-        } else {
-            try {
-                startForeground(FOREGROUND_NOTIFICATION_ID, notification)
-            } catch (e: Exception) {
-                Timber.e(e, "startForeground failed - stopping service")
-                stopSelf()
+                Timber.e(e2, "startForeground fallback failed")
             }
         }
     }
 
     companion object {
+        const val ACTION_START = "com.myanim.kondi.action.START_DOWNLOAD_SERVICE"
+        const val ACTION_STOP = "com.myanim.kondi.action.STOP_DOWNLOAD_SERVICE"
+
         /**
          * Foreground bildiriminin ID'si. Diğer indirme bildirimleriyle çakışmaması için
          * ayrı bir değer kullanılır.

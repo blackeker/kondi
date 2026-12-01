@@ -23,11 +23,7 @@ import java.util.Base64
 
 class AnimecixScraper {
     companion object {
-        private val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
+        private val client = com.myanim.kondi.util.NetworkUtils.sharedClient
 
         @Volatile private var baseUrl = "https://animecix.tv"
         @Volatile private var domainFetched = false
@@ -41,6 +37,7 @@ class AnimecixScraper {
         private val detailsCache = ConcurrentHashMap<Int, CacheEntry<AnimecixAnime>>()
         private val sourcesCache = ConcurrentHashMap<Int, CacheEntry<List<AnimecixSource>>>()
         private val searchCache = ConcurrentHashMap<String, CacheEntry<List<AnimecixTitle>>>()
+        private val resolvedSourcesCache = ConcurrentHashMap<String, CacheEntry<String>>()
 
         private val apiSemaphore = Semaphore(1)
         @Volatile private var lastApiRequestTime = 0L
@@ -281,51 +278,65 @@ class AnimecixScraper {
     }
 
     suspend fun search(query: String, page: Int = 1): List<AnimecixTitle> = withContext(Dispatchers.IO) {
-        val cacheKey = "search-$query-$page"
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isEmpty()) return@withContext emptyList()
+
+        val cacheKey = "search-${trimmedQuery.lowercase()}-$page"
         getFromCache(searchCache, cacheKey)?.let { return@withContext it }
 
         ensureDomain()
-        val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
+        val encodedQuery = java.net.URLEncoder.encode(trimmedQuery, "UTF-8")
 
-        val urls = listOf(
-            "$baseUrl/secure/search?query=$encodedQuery&page=$page",
-            "$baseUrl/secure/titles?query=$encodedQuery&onlyStreamable=true&page=$page",
-            "$baseUrl/secure/titles?keyword=$encodedQuery&onlyStreamable=true&page=$page"
-        )
-        Timber.d("Searching with URLs: $urls")
+        val searchUrl = "$baseUrl/secure/search/$encodedQuery"
+        val titlesUrl = "$baseUrl/secure/titles?query=$encodedQuery&page=$page"
 
-        val finalResults = run {
-            for (url in urls) {
+        Timber.d("Searching with query: '$trimmedQuery', page: $page")
+
+        val combinedResults = mutableListOf<AnimecixTitle>()
+        val seenIds = mutableSetOf<Int>()
+
+        suspend fun fetchUrl(url: String): List<AnimecixTitle> {
+            return try {
                 val request = Request.Builder().url(url).addAppHeaders().build()
-                try {
-                    val results = client.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val json = response.body?.string() ?: ""
-                            try {
-                                val obj = org.json.JSONObject(json.trim())
-                                Timber.d("[Search] URL: $url | TopKeys: ${obj.keys().asSequence().toList()} | Preview: ${json.take(500)}")
-                            } catch (_: Exception) {
-                                Timber.d("[Search] URL: $url | RawPreview: ${json.take(500)}")
-                            }
-                            parseList<AnimecixTitle>(json, object : TypeToken<List<AnimecixTitle>>() {}.type)
-                        } else emptyList()
-                    }
-                    if (results.isNotEmpty()) return@run results
-                } catch (e: Exception) {
-                    Timber.e(e, "Search error for $url")
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val json = response.body?.string() ?: ""
+                        parseList<AnimecixTitle>(json, object : TypeToken<List<AnimecixTitle>>() {}.type)
+                    } else emptyList()
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "Search error for $url")
+                emptyList()
+            }
+        }
+
+        supervisorScope {
+            val dSearch = if (page == 1) async { fetchUrl(searchUrl) } else null
+            val dTitles = async { fetchUrl(titlesUrl) }
+
+            val rSearch = dSearch?.await() ?: emptyList()
+            val rTitles = dTitles.await()
+
+            val all = (rSearch + rTitles).filter { item ->
+                item.id != null && !item.name.isNullOrBlank()
+            }
+
+            for (item in all) {
+                val id = item.id ?: continue
+                if (seenIds.add(id)) {
+                    combinedResults.add(item)
                 }
             }
-            emptyList<AnimecixTitle>()
         }
 
-        if (finalResults.isNotEmpty()) {
-            putToCache(searchCache, cacheKey, finalResults)
-            Timber.d("Search results for '$query' (${finalResults.size} items):")
-            finalResults.forEachIndexed { i, t -> Timber.d("  [$i] id=${t.id} name=${t.name}") }
+        if (combinedResults.isNotEmpty()) {
+            putToCache(searchCache, cacheKey, combinedResults)
+            Timber.d("Search results for '$trimmedQuery' (page $page, ${combinedResults.size} items)")
         } else {
-            Timber.w("No results found for '$query'")
+            Timber.w("No search results found for '$trimmedQuery' (page $page)")
         }
-        finalResults
+
+        combinedResults
     }
 
     private fun <T> parseList(json: String, type: java.lang.reflect.Type): List<T> {
@@ -334,39 +345,54 @@ class AnimecixScraper {
             if (jsonTrimmed.startsWith("{")) {
                 val responseObj = JSONObject(jsonTrimmed)
 
-                val arrayCandidates = listOf(
-                    responseObj.optJSONArray("videos"),
-                    responseObj.optJSONArray("data"),
-                    responseObj.optJSONArray("results"),
-                    responseObj.optJSONArray("titles"),
-                    responseObj.optJSONObject("pagination")?.optJSONArray("videos"),
-                    responseObj.optJSONObject("pagination")?.optJSONArray("data"),
-                    responseObj.optJSONObject("outputs")?.optJSONArray("videos"),
-                    responseObj.optJSONObject("outputs")?.optJSONArray("data"),
-                    responseObj.optJSONObject("data")?.optJSONArray("data"),
-                    responseObj.optJSONObject("data")?.optJSONArray("videos")
-                )
-
-                for (arr in arrayCandidates) {
-                    if (arr != null && arr.length() > 0) {
-                        return gson.fromJson(arr.toString(), type)
-                    }
+                // 1. Direct results array
+                if (responseObj.has("results")) {
+                    val arr = responseObj.optJSONArray("results")
+                    return if (arr != null) gson.fromJson(arr.toString(), type) else emptyList()
                 }
 
-                for (key in responseObj.keys()) {
-                    val valObj = responseObj.opt(key)
-                    if (valObj is JSONArray && valObj.length() > 0) {
-                        return gson.fromJson(valObj.toString(), type)
-                    } else if (valObj is JSONObject) {
-                        for (subKey in valObj.keys()) {
-                            val subVal = valObj.opt(subKey)
-                            if (subVal is JSONArray && subVal.length() > 0) {
-                                return gson.fromJson(subVal.toString(), type)
-                            }
+                // 2. Pagination container
+                if (responseObj.has("pagination")) {
+                    val paginationObj = responseObj.optJSONObject("pagination")
+                    val arr = paginationObj?.optJSONArray("data")
+                        ?: paginationObj?.optJSONArray("videos")
+                    return if (arr != null) gson.fromJson(arr.toString(), type) else emptyList()
+                }
+
+                // 3. Videos array
+                if (responseObj.has("videos")) {
+                    val arr = responseObj.optJSONArray("videos")
+                    return if (arr != null) gson.fromJson(arr.toString(), type) else emptyList()
+                }
+
+                // 4. Titles array
+                if (responseObj.has("titles")) {
+                    val arr = responseObj.optJSONArray("titles")
+                    return if (arr != null) gson.fromJson(arr.toString(), type) else emptyList()
+                }
+
+                // 5. Outputs container
+                if (responseObj.has("outputs")) {
+                    val outputsObj = responseObj.optJSONObject("outputs")
+                    val arr = outputsObj?.optJSONArray("videos")
+                        ?: outputsObj?.optJSONArray("data")
+                    return if (arr != null) gson.fromJson(arr.toString(), type) else emptyList()
+                }
+
+                // 6. Data array or object
+                if (responseObj.has("data")) {
+                    val dataVal = responseObj.opt("data")
+                    if (dataVal is JSONArray) {
+                        return gson.fromJson(dataVal.toString(), type)
+                    } else if (dataVal is JSONObject) {
+                        val innerArr = dataVal.optJSONArray("data") ?: dataVal.optJSONArray("videos")
+                        if (innerArr != null) {
+                            return gson.fromJson(innerArr.toString(), type)
                         }
                     }
                 }
 
+                // 7. Single title object fallback
                 if (responseObj.has("title")) {
                     val titleObj = responseObj.optJSONObject("title")
                     if (titleObj != null) {
@@ -384,7 +410,7 @@ class AnimecixScraper {
             }
         } catch (e: Exception) {
             Timber.e(e, "Error parsing list: ${e.message}")
-            throw e
+            emptyList()
         }
     }
 
@@ -483,100 +509,116 @@ class AnimecixScraper {
         season: Int? = null,
         episode: Int? = null
     ): List<AnimecixSource> = withContext(Dispatchers.IO) {
+        val cacheKey = if (titleId != null && season != null && episode != null && episode > 0) {
+            "${titleId}_${season}_${episode}".hashCode()
+        } else {
+            episodeId
+        }
+
+        if (cacheKey != 0) {
+            getFromCache(sourcesCache, cacheKey)?.let { return@withContext it }
+        }
         ensureDomain()
 
-        val url = if (titleId != null && season != null && episode != null) {
-            "$baseUrl/secure/episode-videos?titleId=$titleId&season=$season&episode=$episode"
-        } else {
-            "$baseUrl/secure/videos/$episodeId"
+        val candidateUrls = mutableListOf<String>()
+        if (titleId != null && season != null && episode != null && episode > 0) {
+            candidateUrls.add("$baseUrl/secure/episode-videos?titleId=$titleId&season=$season&episode=$episode")
+        }
+        if (episodeId > 0) {
+            candidateUrls.add("$baseUrl/secure/videos/$episodeId")
+        }
+        if (candidateUrls.isEmpty()) {
+            candidateUrls.add("$baseUrl/secure/videos/$episodeId")
         }
 
         apiSemaphore.withPermit {
-            var retryCount = 0
-            val maxRetries = 3
-            var currentDelayMs = 2000L
+            for (url in candidateUrls) {
+                var retryCount = 0
+                val maxRetries = 2
+                var currentDelayMs = 1500L
 
-            while (retryCount <= maxRetries) {
-                val now = System.currentTimeMillis()
-                val timeSinceLast = now - lastApiRequestTime
-                if (timeSinceLast < 2500L) {
-                    delay(2500L - timeSinceLast)
-                }
-                lastApiRequestTime = System.currentTimeMillis()
+                while (retryCount <= maxRetries) {
+                    val now = System.currentTimeMillis()
+                    val timeSinceLast = now - lastApiRequestTime
+                    if (timeSinceLast < 300L) {
+                        delay(300L - timeSinceLast)
+                    }
+                    lastApiRequestTime = System.currentTimeMillis()
 
-                val request = Request.Builder()
-                    .url(url)
-                    .addAppHeaders()
-                    .build()
+                    val request = Request.Builder()
+                        .url(url)
+                        .addAppHeaders()
+                        .build()
 
-                val response = try {
-                    client.newCall(request).execute()
-                } catch (e: Exception) {
-                    Timber.e(e, "Error getVideoSources network request")
-                    null
-                }
+                    val response = try {
+                        client.newCall(request).execute()
+                    } catch (e: Exception) {
+                        Timber.e(e, "Error getVideoSources network request for $url")
+                        null
+                    }
 
-                if (response != null) {
-                    response.use { resp ->
-                        if (resp.isSuccessful) {
-                            val json = resp.body?.string() ?: return@withContext emptyList()
-
-                            try {
-                                val jsonTrimmed = json.trim()
-                                if (jsonTrimmed.startsWith("[")) {
-                                    return@withContext gson.fromJson(jsonTrimmed, object : TypeToken<List<AnimecixSource>>() {}.type)
-                                } else if (jsonTrimmed.startsWith("{")) {
-                                    val responseObj = JSONObject(jsonTrimmed)
-
-                                    val dataArray = responseObj.optJSONArray("data")
-                                    if (dataArray != null) {
-                                        return@withContext gson.fromJson(dataArray.toString(), object : TypeToken<List<AnimecixSource>>() {}.type)
-                                    }
-
-                                    val videosArray = responseObj.optJSONArray("videos")
-                                    if (videosArray != null) {
-                                        return@withContext gson.fromJson(videosArray.toString(), object : TypeToken<List<AnimecixSource>>() {}.type)
-                                    }
-
-                                    val videoObj = responseObj.optJSONObject("video")
-                                    if (videoObj != null) {
-                                        val actualVideosArray = videoObj.optJSONArray("videos")
-                                        if (actualVideosArray != null) {
-                                            return@withContext gson.fromJson(actualVideosArray.toString(), object : TypeToken<List<AnimecixSource>>() {}.type)
-                                        } else if (videoObj.has("url")) {
-                                            val source = gson.fromJson(videoObj.toString(), AnimecixSource::class.java)
-                                            return@withContext listOf(source)
+                    if (response != null) {
+                        response.use { resp ->
+                            if (resp.isSuccessful) {
+                                val json = resp.body?.string() ?: ""
+                                try {
+                                    val jsonTrimmed = json.trim()
+                                    val parsed: List<AnimecixSource> = when {
+                                        jsonTrimmed.startsWith("[") -> {
+                                            gson.fromJson(jsonTrimmed, object : TypeToken<List<AnimecixSource>>() {}.type)
                                         }
+                                        jsonTrimmed.startsWith("{") -> {
+                                            val responseObj = JSONObject(jsonTrimmed)
+                                            val dataArray = responseObj.optJSONArray("data")
+                                                ?: responseObj.optJSONArray("videos")
+                                                ?: responseObj.optJSONObject("video")?.optJSONArray("videos")
+                                            if (dataArray != null) {
+                                                gson.fromJson(dataArray.toString(), object : TypeToken<List<AnimecixSource>>() {}.type)
+                                            } else {
+                                                val videoObj = responseObj.optJSONObject("video")
+                                                if (videoObj != null && videoObj.has("url")) {
+                                                    listOf(gson.fromJson(videoObj.toString(), AnimecixSource::class.java))
+                                                } else emptyList()
+                                            }
+                                        }
+                                        else -> emptyList()
                                     }
-                                }
-                            } catch (e: Exception) {
-                                Timber.e(e, "Error parsing video sources")
-                            }
 
-                            return@withContext emptyList()
-                        } else if (resp.code == 429) {
-                            Timber.w("getVideoSources API failed: 429 - Retrying...")
-                        } else {
-                            Timber.w("getVideoSources API failed: ${resp.code} - Retrying...")
-                            if (resp.code == 404) {
-                                return@withContext emptyList()
+                                    if (parsed.isNotEmpty()) {
+                                        if (cacheKey != 0) {
+                                            putToCache(sourcesCache, cacheKey, parsed)
+                                        }
+                                        return@withContext parsed
+                                    }
+                                } catch (e: Exception) {
+                                    Timber.e(e, "Error parsing video sources for $url")
+                                }
+                            } else if (resp.code == 429) {
+                                Timber.w("getVideoSources API 429 for $url - Retrying...")
+                            } else {
+                                Timber.w("getVideoSources API ${resp.code} for $url")
+                                if (resp.code == 404) {
+                                    break // Try next candidate URL
+                                }
                             }
                         }
                     }
-                }
 
-                retryCount++
-                if (retryCount <= maxRetries) {
-                    delay(currentDelayMs)
-                    currentDelayMs = (currentDelayMs * 1.5).toLong().coerceAtMost(5000L)
+                    retryCount++
+                    if (retryCount <= maxRetries) {
+                        delay(currentDelayMs)
+                        currentDelayMs = (currentDelayMs * 1.5).toLong().coerceAtMost(4000L)
+                    }
                 }
             }
-            throw java.lang.Exception("Sunucu bağlantısı zaman aşımına uğradı veya rate limit'e takıldı. Lütfen daha sonra tekrar deneyin.")
+            emptyList()
         }
     }
 
     suspend fun resolveSource(url: String): String? {
-        return when {
+        getFromCache(resolvedSourcesCache, url)?.let { return it }
+
+        val resolved = when {
             url.contains("sibnet") -> extractors.resolveSibNet(url)
             url.contains("drive.google.com") || url.contains("gdrive") || url.contains("gdplayer") -> extractors.resolveGoogleDrive(url)
             url.contains("tau-video.xyz") || url.contains("tau") || url.contains("yoroichi") -> extractors.resolveTauVideo(url)
@@ -590,5 +632,10 @@ class AnimecixScraper {
             url.contains("sendvid") -> extractors.resolveSendVid(url)
             else -> extractors.resolveGeneric(url)
         }
+
+        if (resolved != null && resolved.startsWith("http")) {
+            putToCache(resolvedSourcesCache, url, resolved)
+        }
+        return resolved
     }
 }

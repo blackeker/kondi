@@ -40,13 +40,14 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
 
             var notifiedAny = false
 
-            if (favorites.isNotEmpty()) {
-                // Sadece kullanıcının takip ettiği (favorilere eklediği) animeler için kontrol yap
+            // 1. ANIMECIX FAVORİLERİNİ KONTROL ET
+            val animecixFavs = favorites.filter { it.source.equals("ANIMECIX", ignoreCase = true) || it.animeId != null }
+            if (animecixFavs.isNotEmpty()) {
                 for (ep in episodes) {
                     val epAnimeId = ep.animeId
                     val epName = (ep.name ?: "").trim().lowercase()
                     
-                    val matchedFav = favorites.find { fav ->
+                    val matchedFav = animecixFavs.find { fav ->
                         (epAnimeId != null && fav.animeId != null && epAnimeId == fav.animeId) ||
                         (epName.isNotEmpty() && fav.title.trim().lowercase().contains(epName)) ||
                         (epName.isNotEmpty() && epName.contains(fav.title.trim().lowercase()))
@@ -60,9 +61,6 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
                             val notifTitle = "Takip Ettiğin Anime: ${matchedFav.title}"
                             val notifMessage = "$seasonText$episodeText yayınlandı! İzlemek için tıkla."
 
-                            // Anahtar YALNIZCA bildirim gerçekten iletildiğinde işaretlenir.
-                            // Aksi halde (ör. Android 13+ bildirim izni yoksa) bölüm
-                            // "bildirilmiş" sayılır ve kullanıcı hiçbir zaman uyarı almaz.
                             val posted = sendNotification(
                                 title = notifTitle,
                                 message = notifMessage,
@@ -75,6 +73,43 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
                             }
                         }
                     }
+                }
+            }
+
+            // 2. HENTAIZM FAVORİLERİNİ KONTROL ET (Sadece Animecix ve Hentaizm)
+            val hentaizmFavs = favorites.filter { it.source.equals("HENTAIZM", ignoreCase = true) }
+            if (hentaizmFavs.isNotEmpty()) {
+                try {
+                    val hentaizmRepo = com.myanim.kondi.data.hentaizm.HentaizmRepository.getInstance()
+                    val hentaizmLatest = hentaizmRepo.getLatestEpisodes(page = 1)
+                    for (hEp in hentaizmLatest) {
+                        val epTitle = hEp.title.trim().lowercase()
+                        val matchedFav = hentaizmFavs.find { fav ->
+                            val favTitle = fav.title.trim().lowercase()
+                            favTitle.isNotEmpty() && (epTitle.contains(favTitle) || favTitle.contains(epTitle))
+                        }
+                        if (matchedFav != null) {
+                            val episodeKey = "HENTAIZM_${matchedFav.url}_${hEp.url}"
+                            if (!notifiedSet.contains(episodeKey)) {
+                                val notifTitle = "Takip Ettiğin Anime: ${matchedFav.title}"
+                                val notifMessage = "${hEp.title} yayınlandı! İzlemek için tıkla."
+
+                                val posted = sendNotification(
+                                    title = notifTitle,
+                                    message = notifMessage,
+                                    animeId = null,
+                                    url = "",
+                                    hentaizmUrl = matchedFav.url
+                                )
+                                if (posted) {
+                                    notifiedSet.add(episodeKey)
+                                    notifiedAny = true
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Timber.w(e, "Hentaizm takip kontrolü sırasında hata oluştu")
                 }
             } else {
                 // Kullanıcının henüz favorisi yoksa en son çıkan 1 genel bölümü takip et
@@ -117,7 +152,13 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
      * Bildirimi iletir. Bildirim verilemezse false döner; çağıran taraf bölümü
      * "bildirilmiş" olarak işaretlemez (aksi halde kullanıcı uyarıyı kaçırır).
      */
-    private fun sendNotification(title: String, message: String, animeId: Int?, url: String): Boolean {
+    private fun sendNotification(
+        title: String,
+        message: String,
+        animeId: Int?,
+        url: String,
+        hentaizmUrl: String? = null
+    ): Boolean {
         val notificationManager =
             applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -125,10 +166,10 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Animecix Güncellemeleri",
+                "Anime Güncellemeleri",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Yeni anime bölümleri için bildirimler"
+                description = "Yeni anime ve hentai bölümleri için bildirimler"
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -136,7 +177,10 @@ class AnimecixCheckWorker(appContext: Context, workerParams: WorkerParameters) :
         // Create Intent to open MainActivity and navigate to the anime detail or player
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-            if (animeId != null) {
+            if (hentaizmUrl != null && hentaizmUrl.isNotEmpty()) {
+                val encodedUrl = URLEncoder.encode(hentaizmUrl, StandardCharsets.UTF_8.toString())
+                putExtra("navigate_to", "hentaizm_detail/$encodedUrl")
+            } else if (animeId != null) {
                 putExtra("navigate_to", "anime_detail/$animeId")
             } else if (url.isNotEmpty()) {
                 val encodedUrl = URLEncoder.encode(url, StandardCharsets.UTF_8.toString())

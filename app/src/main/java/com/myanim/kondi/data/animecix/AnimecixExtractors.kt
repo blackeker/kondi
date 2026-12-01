@@ -31,7 +31,7 @@ class AnimecixExtractors(baseClient: OkHttpClient) {
         
         private val tauVideoSemaphore = Semaphore(1)
         @Volatile private var lastTauVideoRequestTime = 0L
-        @Volatile private var currentTauDelayMs = 2500L
+        @Volatile private var currentTauDelayMs = 300L
 
         private val sibnetSemaphore = Semaphore(1)
         @Volatile private var lastSibnetRequestTime = 0L
@@ -81,7 +81,8 @@ class AnimecixExtractors(baseClient: OkHttpClient) {
                 try {
                     val request = Request.Builder()
                         .url(url)
-                        .addCommonHeaders("https://animecix.net/")
+                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
+                        .header("Referer", "https://video.sibnet.ru/")
                         .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                         .build()
 
@@ -340,7 +341,7 @@ class AnimecixExtractors(baseClient: OkHttpClient) {
                     client.newCall(request).execute().use { response ->
                         if (response.isSuccessful) {
                             // On success, reset the delay to the default
-                            currentTauDelayMs = 2500L
+                            currentTauDelayMs = 300L
                             
                             val json = response.body?.string()?.trim() ?: ""
                             if (json.isEmpty()) {

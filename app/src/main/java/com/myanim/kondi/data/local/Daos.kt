@@ -13,6 +13,9 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDownload(download: Download)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDownloads(downloads: List<Download>)
+
     @Update
     suspend fun updateDownload(download: Download)
 
@@ -27,6 +30,12 @@ interface DownloadDao {
  
     @Query("SELECT * FROM downloads WHERE status = :status ORDER BY queueOrder ASC, createdAt ASC")
     fun getDownloadsByStatus(status: String): Flow<List<Download>>
+
+    @Query("SELECT * FROM downloads ORDER BY queueOrder ASC, createdAt ASC")
+    suspend fun getAllDownloadsSync(): List<Download>
+
+    @Query("SELECT * FROM downloads WHERE status = :status ORDER BY queueOrder ASC, createdAt ASC")
+    suspend fun getDownloadsByStatusSync(status: String): List<Download>
  
     @Query("SELECT * FROM downloads WHERE source = :source ORDER BY queueOrder ASC, createdAt ASC")
     fun getDownloadsBySource(source: String): Flow<List<Download>>
@@ -60,6 +69,9 @@ interface WatchlistDao {
 
     @Query("SELECT * FROM watchlist ORDER BY lastWatchedAt DESC")
     fun getAllWatchlist(): Flow<List<Watchlist>>
+
+    @Query("SELECT * FROM watchlist ORDER BY lastWatchedAt DESC")
+    suspend fun getAllWatchlistSync(): List<Watchlist>
 
     @Query("SELECT * FROM watchlist WHERE sourceId = :sourceId ORDER BY lastWatchedAt DESC")
     fun getWatchlistBySource(sourceId: String): Flow<List<Watchlist>>
@@ -105,6 +117,9 @@ interface FavoriteDao {
 interface WatchHistoryDao {
     @Query("SELECT * FROM watch_history ORDER BY timestamp DESC")
     fun getAllHistory(): Flow<List<WatchHistory>>
+
+    @Query("SELECT * FROM watch_history ORDER BY timestamp DESC")
+    suspend fun getAllHistorySync(): List<WatchHistory>
 
     @Query("SELECT * FROM watch_history WHERE source = :source ORDER BY timestamp DESC")
     fun getHistoryBySource(source: String): Flow<List<WatchHistory>>

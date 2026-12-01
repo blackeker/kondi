@@ -1,8 +1,11 @@
 package com.myanim.kondi.ui.animecix
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,7 +19,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +38,7 @@ import com.myanim.kondi.data.animecix.AnimecixSource
 import com.myanim.kondi.data.animecix.AnimecixVideo
 import com.myanim.kondi.data.download.VideoDownloadManager
 import com.myanim.kondi.data.local.DownloadStatus
+import com.myanim.kondi.data.local.KondiDatabase
 import com.myanim.kondi.ui.animecix.AnimecixDetailViewModel
 import com.myanim.kondi.ui.common.*
 import com.myanim.kondi.ui.theme.*
@@ -50,6 +58,7 @@ fun DetailScreen(
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     var isSearchActive by remember { mutableStateOf(false) }
     var showSourceDialog by remember { mutableStateOf(false) }
@@ -63,8 +72,36 @@ fun DetailScreen(
     var selectedEpisodeTitle by remember { mutableStateOf("") }
 
     val context = LocalContext.current
+    val userPrefs = remember { com.myanim.kondi.data.prefs.UserPreferencesManager.getInstance(context) }
     val downloadManager = remember { VideoDownloadManager.getInstance(context) }
     val downloads by downloadManager.downloadsFlow.collectAsStateWithLifecycle(emptyList())
+    val db = remember { KondiDatabase.getDatabase(context) }
+    val watchHistoryList by db.watchHistoryDao().getAllHistory().collectAsStateWithLifecycle(emptyList())
+
+    var pendingDownloadAction by remember { mutableStateOf<((wifiOnly: Boolean) -> Unit)?>(null) }
+    var showMobileDataDialog by remember { mutableStateOf(false) }
+
+    fun executeWithNetworkCheck(action: (wifiOnly: Boolean) -> Unit) {
+        if (downloadManager.isWifiConnected()) {
+            action(false)
+        } else {
+            if (userPrefs.askBeforeMobileDownload) {
+                pendingDownloadAction = action
+                showMobileDataDialog = true
+            } else {
+                action(!userPrefs.downloadOverMobileAllowed)
+            }
+        }
+    }
+
+    BackHandler(enabled = selectionMode || isSearchActive) {
+        if (selectionMode) {
+            selectedVideos = emptySet()
+        } else if (isSearchActive) {
+            isSearchActive = false
+            viewModel.updateSearchQuery("")
+        }
+    }
 
     LaunchedEffect(animeId) { 
         viewModel.loadAnimeDetails(animeId)
@@ -102,54 +139,58 @@ fun DetailScreen(
                 }
             },
             onDownloadClick = { source ->
-                scope.launch {
-                    com.myanim.kondi.data.prefs.UserPreferencesManager.getInstance(context).extractHostAndSave(source.url)
-                    
-                    val seasonNum = activeVideoForSource?.seasonNumber ?: 1
-                    val episodeNum = activeVideoForSource?.episodeNumber ?: 0
-                    
-                    val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
-                        anime?.title ?: "Anime",
-                        seasonNum,
-                        episodeNum
-                    )
-                    
-                    val existingDownload = downloadManager.downloadsFlow.value.find { it.title == fileName }
-                    if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
-                        Toast.makeText(context, "Bu bölüm zaten indirilmiş!", Toast.LENGTH_LONG).show()
-                    } else {
-                        val rawUrl = source.url
-                        val resolvedUrl = viewModel.resolveUrl(rawUrl)
-                        if (resolvedUrl != null && resolvedUrl.startsWith("http")) {
-                            val lowerRawUrl = rawUrl.lowercase()
-                            val urlToDownload = if (
-                                lowerRawUrl.contains("sibnet") || 
-                                lowerRawUrl.contains("ok.ru") || 
-                                lowerRawUrl.contains("odnoklassniki") || 
-                                lowerRawUrl.contains("streamtape") || 
-                                lowerRawUrl.contains("voe") || 
-                                lowerRawUrl.contains("uqload") || 
-                                lowerRawUrl.contains("dood")
-                            ) {
-                                rawUrl
-                            } else {
-                                resolvedUrl
-                            }
-
-                            downloadManager.startDownload(
-                                title = fileName,
-                                url = urlToDownload,
-                                source = "ANIMECIX",
-                                headers = mapOf("Referer" to "https://animecix.net"),
-                                forceDisplayName = true
-                            )
-                            Toast.makeText(context, "İndirme başlatıldı", Toast.LENGTH_SHORT).show()
+                executeWithNetworkCheck { wifiOnly ->
+                    scope.launch {
+                        com.myanim.kondi.data.prefs.UserPreferencesManager.getInstance(context).extractHostAndSave(source.url)
+                        
+                        val seasonNum = activeVideoForSource?.seasonNumber ?: 1
+                        val episodeNum = activeVideoForSource?.episodeNumber ?: 0
+                        
+                        val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
+                            anime?.title ?: "Anime",
+                            seasonNum,
+                            episodeNum
+                        )
+                        
+                        val existingDownload = downloadManager.downloadsFlow.value.find { it.title == fileName }
+                        if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
+                            Toast.makeText(context, "Bu bölüm zaten indirilmiş!", Toast.LENGTH_LONG).show()
                         } else {
-                            Toast.makeText(context, "Kaynak çözümlenemedi", Toast.LENGTH_SHORT).show()
+                            val rawUrl = source.url
+                            val resolvedUrl = viewModel.resolveUrl(rawUrl)
+                            if (resolvedUrl != null && resolvedUrl.startsWith("http")) {
+                                val lowerRawUrl = rawUrl.lowercase()
+                                val urlToDownload = if (
+                                    lowerRawUrl.contains("sibnet") || 
+                                    lowerRawUrl.contains("ok.ru") || 
+                                    lowerRawUrl.contains("odnoklassniki") || 
+                                    lowerRawUrl.contains("streamtape") || 
+                                    lowerRawUrl.contains("voe") || 
+                                    lowerRawUrl.contains("uqload") || 
+                                    lowerRawUrl.contains("dood")
+                                ) {
+                                    rawUrl
+                                } else {
+                                    resolvedUrl
+                                }
+
+                                downloadManager.startDownload(
+                                    title = fileName,
+                                    url = urlToDownload,
+                                    wifiOnly = wifiOnly,
+                                    source = "ANIMECIX",
+                                    headers = mapOf("Referer" to "https://animecix.net"),
+                                    forceDisplayName = true
+                                )
+                                val msg = if (wifiOnly) "Wi-Fi bekleniyor (kuyruğa alındı)" else "İndirme başlatıldı"
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Kaynak çözümlenemedi", Toast.LENGTH_SHORT).show()
+                            }
                         }
+                        showSourceDialog = false
+                        activeVideoForSource = null
                     }
-                    showSourceDialog = false
-                    activeVideoForSource = null
                 }
             },
             onHdwpClick = { source ->
@@ -205,43 +246,47 @@ fun DetailScreen(
             animeTitle = anime?.title ?: "Anime",
             onDismiss = { seasonToDownload = null },
             onDownloadKondi = {
-                val currentMaxOrder = downloads.maxOfOrNull { it.queueOrder } ?: 0
-                val orderedEpisodes = seasonEpisodes
-                    .filter { video ->
-                        val cat = video.category?.lowercase() ?: ""
-                        cat != "trailer" && cat != "opening credits" && cat != "ending credits" && (video.episodeNumber ?: 0) > 0
-                    }
-                    .sortedWith(compareBy({ it.seasonNumber ?: 1 }, { it.episodeNumber ?: 0 }))
-                val startOrder = if (currentMaxOrder > 0) currentMaxOrder + 1 else ((System.currentTimeMillis() / 1000) % Int.MAX_VALUE).toInt()
-                var addedCount = 0
-                orderedEpisodes.forEachIndexed { index, video ->
-                    val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
-                        anime?.title ?: "Anime",
-                        video.seasonNumber ?: 1,
-                        video.episodeNumber ?: 0
-                    )
-                    val existingDownload = downloads.find { it.title == fileName }
-                    if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
-                        // Already downloaded, skip
-                    } else {
-                        val lazyUrl = "animecix://resolve?episodeId=${video.episodeId ?: 0}&animeId=${video.animeId ?: animeId}&season=${video.seasonNumber ?: 1}&episode=${video.episodeNumber ?: 0}"
-                        downloadManager.startDownload(
-                            title = fileName,
-                            url = lazyUrl,
-                            source = "ANIMECIX",
-                            headers = mapOf("Referer" to "https://animecix.net"),
-                            forceDisplayName = true,
-                            queueOrder = startOrder + index
+                executeWithNetworkCheck { wifiOnly ->
+                    val currentMaxOrder = downloads.maxOfOrNull { it.queueOrder } ?: 0
+                    val orderedEpisodes = seasonEpisodes
+                        .filter { video ->
+                            val cat = video.category?.lowercase() ?: ""
+                            cat != "trailer" && cat != "opening credits" && cat != "ending credits" && (video.episodeNumber ?: 0) > 0
+                        }
+                        .sortedWith(compareBy({ it.seasonNumber ?: 1 }, { it.episodeNumber ?: 0 }))
+                    val startOrder = if (currentMaxOrder > 0) currentMaxOrder + 1 else ((System.currentTimeMillis() / 1000) % Int.MAX_VALUE).toInt()
+                    var addedCount = 0
+                    orderedEpisodes.forEachIndexed { index, video ->
+                        val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
+                            anime?.title ?: "Anime",
+                            video.seasonNumber ?: 1,
+                            video.episodeNumber ?: 0
                         )
-                        addedCount++
+                        val existingDownload = downloads.find { it.title == fileName }
+                        if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
+                            // Already downloaded, skip
+                        } else {
+                            val lazyUrl = "animecix://resolve?episodeId=${video.episodeId ?: 0}&animeId=${video.animeId ?: animeId}&season=${video.seasonNumber ?: 1}&episode=${video.episodeNumber ?: 0}"
+                            downloadManager.startDownload(
+                                title = fileName,
+                                url = lazyUrl,
+                                wifiOnly = wifiOnly,
+                                source = "ANIMECIX",
+                                headers = mapOf("Referer" to "https://animecix.net"),
+                                forceDisplayName = true,
+                                queueOrder = startOrder + index
+                            )
+                            addedCount++
+                        }
                     }
-                }
-                if (addedCount > 0) {
-                    val skippedCount = orderedEpisodes.size - addedCount
-                    val msg = if (skippedCount > 0) "$addedCount bölüm kuyruğa eklendi ($skippedCount zaten indirilmiş)" else "$addedCount bölüm indirme kuyruğuna eklendi"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Sezonun tüm bölümleri zaten indirilmiş!", Toast.LENGTH_SHORT).show()
+                    if (addedCount > 0) {
+                        val skippedCount = orderedEpisodes.size - addedCount
+                        val suffix = if (wifiOnly) " (Wi-Fi bekleniyor)" else ""
+                        val msg = if (skippedCount > 0) "$addedCount bölüm kuyruğa eklendi$suffix ($skippedCount zaten indirilmiş)" else "$addedCount bölüm indirme kuyruğuna eklendi$suffix"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Sezonun tüm bölümleri zaten indirilmiş!", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 seasonToDownload = null
             },
@@ -258,9 +303,16 @@ fun DetailScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    if (isSearchActive) {
+                    if (selectionMode) {
+                        Text(
+                            text = "${selectedVideos.size} Bölüm Seçildi",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Primary
+                        )
+                    } else if (isSearchActive) {
                         SimpleTextField(
-                            value = "",
+                            value = searchQuery,
                             onValueChange = { viewModel.updateSearchQuery(it) },
                             placeholder = "Bölüm ara...",
                             leadingIcon = Icons.Default.Search,
@@ -277,23 +329,49 @@ fun DetailScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (isSearchActive) {
-                            isSearchActive = false
-                            viewModel.updateSearchQuery("")
-                        } else {
-                            onBackClick()
+                    if (selectionMode) {
+                        IconButton(onClick = { selectedVideos = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Seçimi Kapat")
                         }
-                    }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Geri")
+                    } else {
+                        IconButton(onClick = {
+                            if (isSearchActive) {
+                                isSearchActive = false
+                                viewModel.updateSearchQuery("")
+                            } else {
+                                onBackClick()
+                            }
+                        }) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Geri")
+                        }
                     }
                 },
                 actions = {
-                    if (isSearchActive) {
+                    if (selectionMode) {
+                        val allSelectable = remember(anime?.videos) {
+                            (anime?.videos ?: emptyList()).filter { isAnimeEpisode(it) }
+                        }
+                        val allSelected = selectedVideos.size >= allSelectable.size && allSelectable.isNotEmpty()
+                        IconButton(onClick = {
+                            selectedVideos = if (allSelected) emptySet() else allSelectable.toSet()
+                        }) {
+                            Icon(
+                                imageVector = if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = if (allSelected) "Seçimi Kaldır" else "Tümünü Seç",
+                                tint = Primary
+                            )
+                        }
+                    } else if (isSearchActive) {
                         IconButton(onClick = { viewModel.updateSearchQuery("") }) {
                             Icon(Icons.Default.Close, contentDescription = "Temizle")
                         }
                     } else {
+                        IconButton(onClick = {
+                            val allSelectable = (anime?.videos ?: emptyList()).filter { isAnimeEpisode(it) }
+                            selectedVideos = allSelectable.toSet()
+                        }) {
+                            Icon(Icons.Default.Checklist, contentDescription = "Toplu Bölüm İndir")
+                        }
                         IconButton(onClick = { isSearchActive = true }) {
                             Icon(Icons.Default.Search, contentDescription = "Ara")
                         }
@@ -321,17 +399,8 @@ fun DetailScreen(
             } else {
                 anime?.let { details ->
                     val episodes = remember(details.videos) {
-                        (details.videos ?: emptyList()).filter { video ->
-                            val cat = video.category?.lowercase() ?: ""
-                            cat != "trailer" &&
-                            cat != "opening credits" &&
-                            cat != "ending credits" &&
-                            cat != "clip" &&
-                            cat != "teaser" &&
-                            (video.episodeNumber ?: 0) > 0
-                        }
+                        (details.videos ?: emptyList()).filter { isAnimeEpisode(it) }
                     }
-                    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
                     val filteredEpisodes = remember(episodes, searchQuery) {
                         if (searchQuery.isBlank()) episodes else episodes.filter {
                             it.name?.contains(searchQuery, ignoreCase = true) == true ||
@@ -357,32 +426,31 @@ fun DetailScreen(
                         if (isAscending) episodesBySeason.toSortedMap() else episodesBySeason.toSortedMap(reverseOrder())
                     }
 
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        // Header
-                        DetailHeader(
-                            details = details,
-                            onTrailerClick = { url, title -> onVideoClick(url, title) },
-                            onMarkWatchedClick = {
-                                scope.launch {
-                                    val db = com.myanim.kondi.data.local.KondiDatabase.getDatabase(context)
-                                    db.watchedAnimeDao().insertWatchedAnime(
-                                        com.myanim.kondi.data.local.WatchedAnime(
-                                            animeId = details.id,
-                                            title = details.title,
-                                            lastWatchedEpisode = 0,
-                                            posterUrl = details.poster
-                                        )
-                                    )
-                                    Toast.makeText(context, "İzlenmiş olarak işaretlendi", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        )
-
-                        // Seasons & Episodes
+                    Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = if (selectionMode) 120.dp else 0.dp)
+                            contentPadding = PaddingValues(bottom = if (selectionMode) 140.dp else 24.dp)
                         ) {
+                            item(key = "detail_header") {
+                                DetailHeader(
+                                    details = details,
+                                    onTrailerClick = { url, title -> onVideoClick(url, title) },
+                                    onMarkWatchedClick = {
+                                        scope.launch {
+                                            val db = com.myanim.kondi.data.local.KondiDatabase.getDatabase(context)
+                                            db.watchedAnimeDao().insertWatchedAnime(
+                                                com.myanim.kondi.data.local.WatchedAnime(
+                                                    animeId = details.id,
+                                                    title = details.title,
+                                                    lastWatchedEpisode = 0,
+                                                    posterUrl = details.poster
+                                                )
+                                            )
+                                            Toast.makeText(context, "İzlenmiş olarak işaretlendi", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                )
+                            }
                             displaySeasons.forEach { (seasonNum, seasonEpisodes) ->
                                 item(key = "season_header_$seasonNum") {
                                     SeasonHeader(
@@ -400,22 +468,42 @@ fun DetailScreen(
                                     )
                                     val expectedTitleOld = if (video.seasonNumber == null || video.seasonNumber == 1) "${details.title} - $episodeNumber. Bölüm" else null
                                     val downloadStatus = downloadsMap[expectedTitleNew]?.status ?: if (expectedTitleOld != null) downloadsMap[expectedTitleOld]?.status else null
-                                    
+
+                                    val matchedHistory = remember(watchHistoryList, video) {
+                                        watchHistoryList.find { h ->
+                                            h.title.contains(details.title, ignoreCase = true) &&
+                                            (h.title.contains("S${video.seasonNumber ?: 1}E${episodeNumber}") ||
+                                             h.title.contains("Sezon ${video.seasonNumber ?: 1} Bölüm ${episodeNumber}") ||
+                                             h.title.contains("Bölüm $episodeNumber") ||
+                                             (video.name != null && h.title.contains(video.name!!, ignoreCase = true)))
+                                        }
+                                    }
+                                    val epProgress = if (matchedHistory != null && matchedHistory.durationMs > 0) {
+                                        (matchedHistory.positionMs.toFloat() / matchedHistory.durationMs.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    val isEpWatched = epProgress >= 0.90f || (matchedHistory != null && matchedHistory.durationMs > 0 && matchedHistory.positionMs >= matchedHistory.durationMs - 25_000L)
+
                                     EpisodeItem(
                                         video = video,
                                         downloadStatus = downloadStatus,
                                         animeTitle = details.title,
                                         selectionMode = selectionMode,
                                         isSelected = selectedVideos.contains(video),
+                                        isWatched = isEpWatched,
+                                        watchProgress = epProgress,
                                         onToggleSelection = { 
                                             selectedVideos = if (selectedVideos.contains(video)) selectedVideos - video else selectedVideos + video
                                         },
                                         onLongClick = { if (!selectionMode) selectedVideos = setOf(video) },
                                         onClick = {
-                                            activeVideoForSource = video
-                                            selectedEpisodeTitle = "Sezon ${video.seasonNumber ?: 1} - Bölüm ${video.episodeNumber ?: "?"}"
-                                            viewModel.loadSources(video.episodeId ?: 0, video.animeId ?: animeId, video.seasonNumber, video.episodeNumber)
-                                            showSourceDialog = true
+                                            if (selectionMode) {
+                                                selectedVideos = if (selectedVideos.contains(video)) selectedVideos - video else selectedVideos + video
+                                            } else {
+                                                activeVideoForSource = video
+                                                selectedEpisodeTitle = "Sezon ${video.seasonNumber ?: 1} - Bölüm ${video.episodeNumber ?: "?"}"
+                                                viewModel.loadSources(video.episodeId ?: 0, video.animeId ?: animeId, video.seasonNumber, video.episodeNumber)
+                                                showSourceDialog = true
+                                            }
                                         }
                                     )
                                 }
@@ -424,55 +512,92 @@ fun DetailScreen(
 
                         // Batch Download Overlay
                         if (selectionMode) {
-                            BatchDownloadOverlay(
-                                count = selectedVideos.size,
-                                onCancel = { selectedVideos = emptySet() },
-                                onDownload = { 
-                                    val currentMaxOrder = downloads.maxOfOrNull { it.queueOrder } ?: 0
-                                    val startOrder = if (currentMaxOrder > 0) currentMaxOrder + 1 else ((System.currentTimeMillis() / 1000) % Int.MAX_VALUE).toInt()
-                                    val orderedEpisodes = selectedVideos.toList().sortedWith(compareBy({ it.seasonNumber ?: 1 }, { it.episodeNumber ?: 0 }))
-                                    var addedCount = 0
-                                    orderedEpisodes.forEachIndexed { index, video ->
-                                        val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
-                                            details.title,
-                                            video.seasonNumber ?: 1,
-                                            video.episodeNumber ?: 0
-                                        )
-                                        val existingDownload = downloads.find { it.title == fileName }
-                                        if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
-                                            // Already downloaded, skip
-                                        } else {
-                                            val lazyUrl = "animecix://resolve?episodeId=${video.episodeId ?: 0}&animeId=${video.animeId ?: animeId}&season=${video.seasonNumber ?: 1}&episode=${video.episodeNumber ?: 0}"
-                                            downloadManager.startDownload(
-                                                title = fileName,
-                                                url = lazyUrl,
-                                                source = "ANIMECIX",
-                                                headers = mapOf("Referer" to "https://animecix.net"),
-                                                forceDisplayName = true,
-                                                queueOrder = startOrder + index
-                                            )
-                                            addedCount++
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                            ) {
+                                BatchDownloadOverlay(
+                                    count = selectedVideos.size,
+                                    onCancel = { selectedVideos = emptySet() },
+                                    onDownload = { 
+                                        executeWithNetworkCheck { wifiOnly ->
+                                            val currentMaxOrder = downloads.maxOfOrNull { it.queueOrder } ?: 0
+                                            val startOrder = if (currentMaxOrder > 0) currentMaxOrder + 1 else ((System.currentTimeMillis() / 1000) % Int.MAX_VALUE).toInt()
+                                            val orderedEpisodes = selectedVideos.toList().sortedWith(compareBy({ it.seasonNumber ?: 1 }, { it.episodeNumber ?: 0 }))
+                                            var addedCount = 0
+                                            orderedEpisodes.forEachIndexed { index, video ->
+                                                val fileName = com.myanim.kondi.data.download.DownloadUtils.createAnimecixFileName(
+                                                    details.title,
+                                                    video.seasonNumber ?: 1,
+                                                    video.episodeNumber ?: 0
+                                                )
+                                                val existingDownload = downloads.find { it.title == fileName }
+                                                if (existingDownload != null && existingDownload.status == DownloadStatus.COMPLETED.name) {
+                                                    // Already downloaded, skip
+                                                } else {
+                                                    val lazyUrl = "animecix://resolve?episodeId=${video.episodeId ?: 0}&animeId=${video.animeId ?: animeId}&season=${video.seasonNumber ?: 1}&episode=${video.episodeNumber ?: 0}"
+                                                    downloadManager.startDownload(
+                                                        title = fileName,
+                                                        url = lazyUrl,
+                                                        wifiOnly = wifiOnly,
+                                                        source = "ANIMECIX",
+                                                        headers = mapOf("Referer" to "https://animecix.net"),
+                                                        forceDisplayName = true,
+                                                        queueOrder = startOrder + index
+                                                    )
+                                                    addedCount++
+                                                }
+                                            }
+                                            if (addedCount > 0) {
+                                                val skippedCount = orderedEpisodes.size - addedCount
+                                                val suffix = if (wifiOnly) " (Wi-Fi bekleniyor)" else ""
+                                                val msg = if (skippedCount > 0) "$addedCount bölüm kuyruğa eklendi$suffix ($skippedCount zaten indirilmiş)" else "$addedCount bölüm kuyruğa eklendi$suffix"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Seçilen tüm bölümler zaten indirilmiş!", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
+                                        selectedVideos = emptySet()
+                                    },
+                                    onHdwpDownload = {
+                                        viewModel.bulkHdwpDownload(selectedVideos.toList(), details.title, context)
+                                        selectedVideos = emptySet()
                                     }
-                                    if (addedCount > 0) {
-                                        val skippedCount = orderedEpisodes.size - addedCount
-                                        val msg = if (skippedCount > 0) "$addedCount bölüm kuyruğa eklendi ($skippedCount zaten indirilmiş)" else "$addedCount bölüm kuyruğa eklendi"
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "Seçilen tüm bölümler zaten indirilmiş!", Toast.LENGTH_SHORT).show()
-                                    }
-                                    selectedVideos = emptySet()
-                                },
-                                onHdwpDownload = {
-                                    viewModel.bulkHdwpDownload(selectedVideos.toList(), details.title, context)
-                                    selectedVideos = emptySet()
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showMobileDataDialog) {
+        MobileDataWarningDialog(
+            onDismiss = {
+                showMobileDataDialog = false
+                pendingDownloadAction = null
+            },
+            onDownloadWifiOnly = { rememberChoice ->
+                if (rememberChoice) {
+                    userPrefs.askBeforeMobileDownload = false
+                    userPrefs.downloadOverMobileAllowed = false
+                }
+                showMobileDataDialog = false
+                pendingDownloadAction?.invoke(true)
+                pendingDownloadAction = null
+            },
+            onDownloadNow = { rememberChoice ->
+                if (rememberChoice) {
+                    userPrefs.askBeforeMobileDownload = false
+                    userPrefs.downloadOverMobileAllowed = true
+                }
+                showMobileDataDialog = false
+                pendingDownloadAction?.invoke(false)
+                pendingDownloadAction = null
+            }
+        )
     }
 }
 
@@ -483,29 +608,59 @@ fun DetailHeader(
     onTrailerClick: (String, String) -> Unit,
     onMarkWatchedClick: () -> Unit
 ) {
-    Column(
+    Box(
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Poster + Info Row
-        Row(
+        // Ambient Glow Backdrop
+        AsyncImage(
+            model = details.poster ?: "file:///android_asset/placeholder.png",
+            contentDescription = null,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(100.dp)
-                    .background(SurfaceElevated, RoundedCornerShape(12.dp))
-                    .border(1.dp, OutlineVariant, RoundedCornerShape(12.dp))
-            ) {
-                AsyncImage(
-                    model = details.poster ?: "file:///android_asset/placeholder.png",
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                .height(180.dp)
+                .graphicsLayer { alpha = 0.25f }
+                .blur(36.dp),
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            SurfaceBackground.copy(alpha = 0.6f),
+                            SurfaceBackground
+                        )
+                    )
                 )
-            }
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // Poster + Info Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(105.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceElevated, RoundedCornerShape(12.dp))
+                        .border(1.dp, OutlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    AsyncImage(
+                        model = details.poster ?: "file:///android_asset/placeholder.png",
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                    )
+                }
 
             Spacer(modifier = Modifier.width(16.dp))
 
@@ -599,6 +754,7 @@ fun DetailHeader(
         }
     }
 }
+}
 
 // ===== SEASON HEADER =====
 @Composable
@@ -650,6 +806,7 @@ fun SeasonHeader(
 }
 
 // ===== EPISODE ITEM =====
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeItem(
     video: AnimecixVideo,
@@ -659,7 +816,9 @@ fun EpisodeItem(
     isSelected: Boolean,
     onToggleSelection: () -> Unit,
     onLongClick: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    isWatched: Boolean = false,
+    watchProgress: Float = 0f
 ) {
     val containerBg = when {
         isSelected -> PrimaryContainer
@@ -672,11 +831,17 @@ fun EpisodeItem(
         else -> BorderStroke(1.dp, OutlineVariant)
     }
 
-    SimpleCard(
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        onClick = onClick
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = containerBg),
+        border = containerBorder
     ) {
         Row(
             modifier = Modifier
@@ -696,6 +861,7 @@ fun EpisodeItem(
                 Box(
                     modifier = Modifier
                         .size(80.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(SurfaceElevated, RoundedCornerShape(8.dp))
                 ) {
                     AsyncImage(
@@ -708,8 +874,8 @@ fun EpisodeItem(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                            .padding(6.dp)
+                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -719,25 +885,80 @@ fun EpisodeItem(
                             fontWeight = FontWeight.Bold
                         )
                     }
+
+                    if (isWatched) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.9f),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                        ) {
+                            Text(
+                                text = "✓",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.width(12.dp))
             }
 
             // Episode info
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = video.name ?: "Bölüm ${video.episodeNumber ?: 0}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = video.name ?: "Bölüm ${video.episodeNumber ?: 0}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isWatched) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.15f),
+                            border = BorderStroke(0.8.dp, Color(0xFF10B981).copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "İzlendi ✓",
+                                color = Color(0xFF10B981),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Sezon ${video.seasonNumber ?: 1} • Bölüm ${video.episodeNumber ?: 0}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+
+                if (watchProgress > 0.03f && !isWatched) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.9f)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(SurfaceElevated)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(watchProgress)
+                                .fillMaxHeight()
+                                .background(Primary)
+                        )
+                    }
+                }
             }
 
             // Trailing: Download status or Play icon
@@ -797,7 +1018,7 @@ fun SourceSelectionBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 16.dp)
                 ) {
-                    items(sourcesList.size) { index ->
+                    items(sourcesList.size, key = { sourcesList[it].url.ifBlank { "src_$it" } }) { index ->
                         val source = sourcesList[index]
                         val size = sourceSizes[source.url]
                         val sizeText = if (size != null && size > 0) {
@@ -954,4 +1175,14 @@ fun SeasonDownloadDialog(
         containerColor = SurfaceCard,
         shape = RoundedCornerShape(16.dp)
     )
+}
+
+internal fun isAnimeEpisode(video: AnimecixVideo): Boolean {
+    val cat = video.category?.lowercase() ?: ""
+    return cat != "trailer" &&
+           cat != "opening credits" &&
+           cat != "ending credits" &&
+           cat != "clip" &&
+           cat != "teaser" &&
+           (video.episodeNumber ?: 0) > 0
 }

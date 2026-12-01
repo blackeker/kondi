@@ -95,23 +95,30 @@ object DownloadUtils {
             cleaned = "_$cleaned"
         }
 
-        // 6) Uzunluk sınırı. ext4/FAT dosya sisteminde sınır 255 BAYT'tır; karakter
-        //    sayısı ile bayt sayısı farklıdır (Türkçe/Japonca karakterler çok baytlıdır).
-        //    Hem bayt hem karakter sınırı uygulanır; kod noktası (code point) bölünmez.
-        val safe = truncateToChars(
-            truncateToBytes(cleaned, MAX_FILE_NAME_BYTES),
-            MAX_FILE_NAME_LENGTH
-        ).trimEnd(' ', '.')
-        if (safe.isBlank()) return FALLBACK_FILE_NAME
+        // 6) Uzunluk sınırı. ext4/FAT dosya sisteminde sınır 255 BAYT'tır.
+        //    Dosya uzantısı (.mp4, .mkv vb.) varsa asla kesilmemelidir.
+        val hasExt = cleaned.contains('.') && !cleaned.endsWith('.')
+        val ext = if (hasExt) "." + cleaned.substringAfterLast('.') else ""
+        val baseName = if (hasExt) cleaned.substringBeforeLast('.') else cleaned
 
-        return safe
+        val maxBaseChars = if (hasExt) (MAX_FILE_NAME_LENGTH - ext.length).coerceAtLeast(10) else MAX_FILE_NAME_LENGTH
+        val maxBaseBytes = if (hasExt) (MAX_FILE_NAME_BYTES - ext.toByteArray(Charsets.UTF_8).size).coerceAtLeast(10) else MAX_FILE_NAME_BYTES
+
+        val safeBase = truncateToChars(
+            truncateToBytes(baseName, maxBaseBytes),
+            maxBaseChars
+        ).trimEnd(' ', '.')
+
+        if (safeBase.isBlank()) return if (ext.isNotEmpty()) "$FALLBACK_FILE_NAME$ext" else FALLBACK_FILE_NAME
+
+        return "$safeBase$ext"
     }
 
     /**
      * Metni verilen karakter sınırına göre keser. Vekil (surrogate) çiftleri
      * bölünmez; iki baytlık karakterler bozulmaz.
      */
-    private fun truncateToChars(value: String, maxChars: Int): String {
+    fun truncateToChars(value: String, maxChars: Int): String {
         if (value.length <= maxChars) return value
         val builder = StringBuilder()
         var count = 0
@@ -131,7 +138,7 @@ object DownloadUtils {
      * Metni verilen bayt sınırına göre keser. Çok baytlı karakterler ve
      * vekil (surrogate) çiftleri bölünmez.
      */
-    private fun truncateToBytes(value: String, maxBytes: Int): String {
+    fun truncateToBytes(value: String, maxBytes: Int): String {
         if (value.toByteArray(Charsets.UTF_8).size <= maxBytes) return value
 
         val builder = StringBuilder()
@@ -153,6 +160,11 @@ object DownloadUtils {
     fun createAnimecixFileName(animeName: String, season: Int, episode: Int): String {
         val s = season.toString().padStart(2, '0')
         val e = episode.toString().padStart(2, '0')
-        return sanitizeFileName("${animeName}_s${s}_e${e}.mp4")
+        val suffix = "_s${s}_e${e}.mp4"
+        val cleanAnime = sanitizeFileName(animeName.removeSuffix(".mp4")).trimEnd(' ', '.', '_')
+        val maxAnimeChars = (MAX_FILE_NAME_LENGTH - suffix.length - 2).coerceAtLeast(15)
+        val maxAnimeBytes = (MAX_FILE_NAME_BYTES - suffix.toByteArray(Charsets.UTF_8).size - 2).coerceAtLeast(15)
+        val safeAnime = truncateToChars(truncateToBytes(cleanAnime, maxAnimeBytes), maxAnimeChars).trimEnd(' ', '.', '_')
+        return "${safeAnime}${suffix}"
     }
 }

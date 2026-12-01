@@ -2,6 +2,8 @@ package com.myanim.kondi.data.download
 
 import java.io.File
 
+open class ExpiredUrlException(val code: Int, message: String) : Exception("HTTP $code: $message")
+
 interface DownloadStrategy {
     suspend fun download(
         id: String,

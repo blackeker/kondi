@@ -4,9 +4,21 @@ import timber.log.Timber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class AnimecixRepository {
+class AnimecixRepository(
+    private val scraper: AnimecixScraper = defaultScraper
+) {
     private val TAG = "AnimecixRepository"
-    private val scraper = AnimecixScraper()
+
+    companion object {
+        private val defaultScraper = AnimecixScraper()
+        @Volatile private var instance: AnimecixRepository? = null
+
+        fun getInstance(): AnimecixRepository {
+            return instance ?: synchronized(this) {
+                instance ?: AnimecixRepository(defaultScraper).also { instance = it }
+            }
+        }
+    }
 
     suspend fun getLatestEpisodes(page: Int = 1): List<AnimecixVideo> = withContext(Dispatchers.IO) {
         scraper.getLatestEpisodes(page)

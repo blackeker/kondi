@@ -18,12 +18,27 @@ import androidx.navigation.toRoute
 import com.myanim.kondi.data.prefs.UserPreferencesManager
 import com.myanim.kondi.ui.animecix.DetailScreen
 import com.myanim.kondi.ui.animecix.HomeScreen
-import com.myanim.kondi.ui.download.StorageTab
+import com.myanim.kondi.ui.anizium.AniziumBrowseScreen
+import com.myanim.kondi.ui.anizium.AniziumDetailScreen
+import com.myanim.kondi.ui.download.UnifiedDownloadsScreen
+import com.myanim.kondi.ui.hentaizm.HentaizmBrowseScreen
+import com.myanim.kondi.ui.hentaizm.HentaizmDetailScreen
+import com.myanim.kondi.ui.hub.HubScreen
 import com.myanim.kondi.ui.navigation.*
 import com.myanim.kondi.ui.player.LocalVideoPlayerScreen
+import com.myanim.kondi.ui.provider.ProviderDetailScreen
+import com.myanim.kondi.ui.provider.ProviderDetailViewModel
+import com.myanim.kondi.ui.provider.ProviderDetailViewModelFactory
+import com.myanim.kondi.ui.provider.ProviderHomeScreen
+import com.myanim.kondi.ui.provider.ProviderViewModel
+import com.myanim.kondi.ui.provider.ProviderViewModelFactory
 import com.myanim.kondi.ui.settings.SettingsScreen
 import com.myanim.kondi.ui.theme.KondiTheme
 import com.myanim.kondi.util.ExternalPlayerHelper
+import com.myanim.kondi.util.DirectLinkResolver
+import com.myanim.kondi.util.ResolvedLink
+import java.net.URLDecoder
+import java.net.URLEncoder
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -52,15 +67,10 @@ class MainActivity : ComponentActivity() {
         }.toTypedArray()
         permissionLauncher.launch(permissions)
 
-        val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork
-        val capabilities = connectivityManager.getNetworkCapabilities(network)
-        val isOffline = capabilities == null ||
-            !(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-              capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-              capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         handleIntent(intent)
 
         setContent {
@@ -68,7 +78,7 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             val coroutineScope = rememberCoroutineScope()
 
-            KondiTheme(darkTheme = false, dynamicColor = true) {
+            KondiTheme(darkTheme = true, dynamicColor = false) {
                 val targetRoute by navigationRoute
                 LaunchedEffect(targetRoute) {
                     targetRoute?.let { route ->
@@ -77,6 +87,30 @@ class MainActivity : ComponentActivity() {
                             if (id != null) {
                                 navController.navigate(DetailDestination(id))
                             }
+                        } else if (route.startsWith("hentaizm_detail/")) {
+                            val rawUrl = route.substringAfter("hentaizm_detail/")
+                            val decoded = try { URLDecoder.decode(rawUrl, "UTF-8") } catch (_: Exception) { rawUrl }
+                            navController.navigate(HentaizmDetailDestination(decoded))
+                        } else if (route.startsWith("provider_detail/")) {
+                            val rest = route.substringAfter("provider_detail/")
+                            val providerId = rest.substringBefore("/")
+                            val rawUrl = rest.substringAfter("/")
+                            val decoded = try { URLDecoder.decode(rawUrl, "UTF-8") } catch (_: Exception) { rawUrl }
+                            navController.navigate(ProviderDetailDestination(providerId, decoded))
+                        } else if (route.startsWith("youtube/")) {
+                            val rawUrl = route.substringAfter("youtube/")
+                            val decoded = try { URLDecoder.decode(rawUrl, "UTF-8") } catch (_: Exception) { rawUrl }
+                            navController.navigate(YouTubeDestination(initialUrl = decoded))
+                        } else if (route.startsWith("direct_download/")) {
+                            val rest = route.substringAfter("direct_download/")
+                            val rawUrl = rest.substringBefore("/")
+                            val rawTitle = rest.substringAfter("/")
+                            val decodedUrl = try { URLDecoder.decode(rawUrl, "UTF-8") } catch (_: Exception) { rawUrl }
+                            val decodedTitle = try { URLDecoder.decode(rawTitle, "UTF-8") } catch (_: Exception) { rawTitle }
+                            val vdm = com.myanim.kondi.data.download.VideoDownloadManager.getInstance(applicationContext)
+                            vdm.startDownload(decodedTitle, decodedUrl, source = "DIRECT")
+                            android.widget.Toast.makeText(applicationContext, "İndirme başlatıldı: $decodedTitle", android.widget.Toast.LENGTH_SHORT).show()
+                            navController.navigate(DownloadsDestination)
                         }
                         navigationRoute.value = null
                     }
@@ -88,6 +122,24 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     composable<MainDestination> {
+                        com.myanim.kondi.ui.main.KondiMainScreen(
+                            onOpenAnimecix = { navController.navigate(HomeDestination) },
+                            onOpenAnizium = { navController.navigate(AniziumBrowseDestination) },
+                            onOpenHentaizm = { navController.navigate(HentaizmBrowseDestination) },
+                            onOpenProvider = { providerId -> navController.navigate(ProviderHomeDestination(providerId)) },
+                            onOpenHub = { navController.navigate(HubDestination) },
+                            onOpenDownloads = { navController.navigate(DownloadsDestination) },
+                            onOpenSettings = { navController.navigate(SettingsDestination) },
+                            onPlayVideo = { streamUrl, title ->
+                                navController.navigate(LocalPlayerDestination(path = streamUrl, title = title))
+                            },
+                            onOpenAnimecixDetail = { id -> navController.navigate(DetailDestination(id)) },
+                            onOpenHentaizmDetail = { url -> navController.navigate(HentaizmDetailDestination(url)) },
+                            onOpenProviderDetail = { providerId, url -> navController.navigate(ProviderDetailDestination(providerId, url)) }
+                        )
+                    }
+
+                    composable<HomeDestination> {
                         HomeScreen(
                             viewModel = viewModel(),
                             onAnimeClick = { id ->
@@ -98,8 +150,11 @@ class MainActivity : ComponentActivity() {
                                     ExternalPlayerHelper.launchPlayer(context, url, title, "ANIMECIX")
                                 }
                             },
-                            onStorageClick = { navController.navigate(StorageDestination) },
+                            onStorageClick = { navController.navigate(DownloadsDestination) },
                             onSettingsClick = { navController.navigate(SettingsDestination) },
+                            onHentaizmClick = { navController.navigate(HentaizmBrowseDestination) },
+                            onHubClick = { navController.navigate(HubDestination) },
+                            onBackClick = { navController.popBackStack() },
                             onPlayDownload = { path, title ->
                                 navController.navigate(LocalPlayerDestination(path, title))
                             }
@@ -112,24 +167,33 @@ class MainActivity : ComponentActivity() {
                             animeId = detail.id,
                             onBackClick = { navController.popBackStack() },
                             onVideoClick = { url, title ->
-                                coroutineScope.launch {
-                                    ExternalPlayerHelper.launchPlayer(context, url, title, "ANIMECIX")
-                                }
+                                navController.navigate(LocalPlayerDestination(url, title))
                             }
                         )
                     }
 
                     composable<StorageDestination> {
-                        StorageTab(
-                            modifier = Modifier.fillMaxSize(),
-                            onClose = { navController.popBackStack() }
+                        UnifiedDownloadsScreen(
+                            onBack = { navController.popBackStack() },
+                            onPlayVideo = { path, title ->
+                                navController.navigate(LocalPlayerDestination(path, title))
+                            }
+                        )
+                    }
+
+                    composable<DownloadsDestination> {
+                        UnifiedDownloadsScreen(
+                            onBack = { navController.popBackStack() },
+                            onPlayVideo = { path, title ->
+                                navController.navigate(LocalPlayerDestination(path, title))
+                            }
                         )
                     }
 
                     composable<SettingsDestination> {
                         SettingsScreen(
                             prefs = remember { UserPreferencesManager.getInstance(context) },
-                            onStorageClick = { navController.navigate(StorageDestination) },
+                            onStorageClick = { navController.navigate(DownloadsDestination) },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -139,12 +203,130 @@ class MainActivity : ComponentActivity() {
                         LocalVideoPlayerScreen(
                             mediaUri = target.path,
                             title = target.title.ifBlank { "Video" },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            nextEpisodeTitle = target.nextTitle,
+                            onNextEpisode = if (!target.nextPath.isNullOrBlank()) {
+                                {
+                                    navController.popBackStack()
+                                    navController.navigate(
+                                        LocalPlayerDestination(
+                                            path = target.nextPath,
+                                            title = target.nextTitle ?: ""
+                                        )
+                                    )
+                                }
+                            } else null
+                        )
+                    }
+
+                    composable<HentaizmBrowseDestination> {
+                        HentaizmBrowseScreen(
+                            onAnimeClick = { targetUrl ->
+                                navController.navigate(HentaizmDetailDestination(targetUrl))
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<HentaizmDetailDestination> { backStackEntry ->
+                        val detail = backStackEntry.toRoute<HentaizmDetailDestination>()
+                        HentaizmDetailScreen(
+                            url = detail.url,
+                            onBackClick = { navController.popBackStack() },
+                            onVideoClick = { url, title ->
+                                navController.navigate(LocalPlayerDestination(url, title))
+                            }
+                        )
+                    }
+
+                    composable<HubDestination> {
+                        HubScreen(
+                            onHentaizmClick = { navController.navigate(HentaizmBrowseDestination) },
+                            onAniziumClick = { navController.navigate(AniziumBrowseDestination) },
+                            onProviderClick = { providerId -> navController.navigate(ProviderHomeDestination(providerId)) },
+                            onDownloadsClick = { navController.navigate(DownloadsDestination) },
+                            onStorageClick = { navController.navigate(DownloadsDestination) },
+                            onBackClick = { navController.popBackStack() },
+                            onOpenAnimecixDetail = { id -> navController.navigate(DetailDestination(id)) },
+                            onOpenHentaizmDetail = { url -> navController.navigate(HentaizmDetailDestination(url)) },
+                            onOpenProviderDetail = { providerId, url -> navController.navigate(ProviderDetailDestination(providerId, url)) }
+                        )
+                    }
+
+                    composable<AniziumBrowseDestination> {
+                        AniziumBrowseScreen(
+                            onAnimeClick = { animeId ->
+                                navController.navigate(AniziumDetailDestination(animeId))
+                            },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<AniziumDetailDestination> { backStackEntry ->
+                        val detail = backStackEntry.toRoute<AniziumDetailDestination>()
+                        AniziumDetailScreen(
+                            animeId = detail.animeId,
+                            onBackClick = { navController.popBackStack() },
+                            onPlayVideo = { url, title ->
+                                navController.navigate(LocalPlayerDestination(url, title))
+                            }
+                        )
+                    }
+
+                    composable<YouTubeDestination> { backStackEntry ->
+                        val dest = backStackEntry.toRoute<YouTubeDestination>()
+                        com.myanim.kondi.ui.youtube.YouTubeScreen(
+                            initialUrl = dest.initialUrl,
+                            onBack = { navController.popBackStack() },
+                            onOpenDownloads = { navController.navigate(DownloadsDestination) },
+                            onPlayVideo = { streamUrl, title ->
+                                navController.navigate(LocalPlayerDestination(path = streamUrl, title = title))
+                            }
+                        )
+                    }
+
+                    composable<ProviderHomeDestination> { backStackEntry ->
+                        val dest = backStackEntry.toRoute<ProviderHomeDestination>()
+                        val app = LocalContext.current.applicationContext as android.app.Application
+                        val vm: ProviderViewModel = viewModel(
+                            key = "provider_${dest.providerId}",
+                            factory = ProviderViewModelFactory(app, dest.providerId)
+                        )
+                        ProviderHomeScreen(
+                            viewModel = vm,
+                            onVideoClick = { videoUrl ->
+                                navController.navigate(ProviderDetailDestination(dest.providerId, videoUrl))
+                            },
+                            onBackToHome = { navController.popBackStack() },
+                            onStorageClick = { navController.navigate(DownloadsDestination) },
+                            onSnifferClick = {}
+                        )
+                    }
+
+                    composable<ProviderDetailDestination> { backStackEntry ->
+                        val dest = backStackEntry.toRoute<ProviderDetailDestination>()
+                        val app = LocalContext.current.applicationContext as android.app.Application
+                        val vm: ProviderDetailViewModel = viewModel(
+                            key = "provider_detail_${dest.providerId}_${dest.url.hashCode()}",
+                            factory = ProviderDetailViewModelFactory(app, dest.providerId)
+                        )
+                        ProviderDetailScreen(
+                            videoUrl = dest.url,
+                            viewModel = vm,
+                            onBackClick = { navController.popBackStack() },
+                            onVideoClick = { playUrl, title ->
+                                navController.navigate(LocalPlayerDestination(playUrl, title))
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
     }
 
     private fun handleIntent(intent: android.content.Intent?) {
@@ -154,6 +336,42 @@ class MainActivity : ComponentActivity() {
         if (navigateTo != null) {
             navigationRoute.value = navigateTo
             intent.removeExtra("navigate_to")
+            return
+        }
+
+        // Handle SEND intent or VIEW intent (e.g. shared link from Chrome or opened link)
+        val sharedText = when (intent.action) {
+            android.content.Intent.ACTION_SEND -> intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+            android.content.Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        if (!sharedText.isNullOrBlank()) {
+            val url = sharedText.split("\\s+".toRegex()).firstOrNull { it.startsWith("http://") || it.startsWith("https://") } ?: sharedText.trim()
+            val resolved = DirectLinkResolver.resolve(url)
+            when (resolved) {
+                is ResolvedLink.YouTube -> {
+                    navigationRoute.value = "youtube/${URLEncoder.encode(resolved.rawUrl, "UTF-8")}"
+                }
+                is ResolvedLink.Animecix -> {
+                    navigationRoute.value = "anime_detail/${resolved.animeId}"
+                }
+                is ResolvedLink.Hentaizm -> {
+                    navigationRoute.value = "hentaizm_detail/${URLEncoder.encode(resolved.detailUrl, "UTF-8")}"
+                }
+                is ResolvedLink.Provider -> {
+                    navigationRoute.value = "provider_detail/${resolved.providerId}/${URLEncoder.encode(resolved.detailUrl, "UTF-8")}"
+                }
+                is ResolvedLink.DirectVideo -> {
+                    navigationRoute.value = "direct_download/${URLEncoder.encode(resolved.videoUrl, "UTF-8")}/${URLEncoder.encode(resolved.title, "UTF-8")}"
+                }
+                is ResolvedLink.Unknown -> {
+                    if (url.endsWith(".mp4", true) || url.endsWith(".mkv", true) || url.endsWith(".m3u8", true)) {
+                        navigationRoute.value = "direct_download/${URLEncoder.encode(url, "UTF-8")}/Paylaşılan%20Video"
+                    } else {
+                        navigationRoute.value = "provider_detail/hdfilmcehennemi/${URLEncoder.encode(url, "UTF-8")}"
+                    }
+                }
+            }
         }
     }
 }

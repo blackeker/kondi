@@ -34,9 +34,9 @@ class DownloadNotificationManager private constructor(private val context: Conte
     private val activeDownloads = ConcurrentHashMap<String, DownloadState>()
     
     // Notification throttling - Performans ve Android OS rate limit (max 5/sec) koruması için
-    private val minUpdateIntervalMs = 1000L
+    private val minUpdateIntervalMs = 1500L
     private var lastSummaryUpdateTime = 0L
-    private val minSummaryUpdateIntervalMs = 1500L
+    private val minSummaryUpdateIntervalMs = 2500L
     
     companion object {
         private const val CHANNEL_ID = "downloads"
@@ -94,7 +94,10 @@ class DownloadNotificationManager private constructor(private val context: Conte
         var totalBytes: Long = 0,
         var startTime: Long = System.currentTimeMillis(),
         var lastUpdateTime: Long = 0,
-        var isPaused: Boolean = false
+        var isPaused: Boolean = false,
+        var lastSpeedBytes: Long = -1L,
+        var lastSpeedTime: Long = 0L,
+        var smoothedSpeedBps: Double = 0.0
     )
     
     /**
@@ -147,24 +150,35 @@ class DownloadNotificationManager private constructor(private val context: Conte
         startTime: Long = System.currentTimeMillis(),
         isPaused: Boolean = false
     ) {
+        val currentTime = System.currentTimeMillis()
         val state = activeDownloads.getOrPut(id) {
-            DownloadState(id, title, startTime = startTime)
+            DownloadState(
+                id = id,
+                title = title,
+                startTime = startTime,
+                lastSpeedBytes = downloadedBytes,
+                lastSpeedTime = currentTime
+            )
         }.apply {
             this.progress = progress.coerceIn(0, 100)
             this.downloadedBytes = downloadedBytes
             this.totalBytes = totalBytes
             this.isPaused = isPaused
+            if (this.lastSpeedBytes < 0L || downloadedBytes < this.lastSpeedBytes) {
+                this.lastSpeedBytes = downloadedBytes
+                this.lastSpeedTime = currentTime
+                this.smoothedSpeedBps = 0.0
+            }
         }
         
         // Throttling: Çok sık güncelleme yapma
-        val currentTime = System.currentTimeMillis()
         if (currentTime - state.lastUpdateTime < minUpdateIntervalMs && progress < 100) {
             return
         }
         state.lastUpdateTime = currentTime
         
         // İstatistikleri hesapla
-        val stats = calculateDownloadStats(state)
+        val stats = calculateDownloadStats(state, currentTime)
         
         // Bildirim oluştur
         val notification = buildProgressNotification(
@@ -221,16 +235,32 @@ class DownloadNotificationManager private constructor(private val context: Conte
         return null
     }
 
-    fun showCompletedNotification(id: String, title: String, filePath: String) {
+    fun showCompletedNotification(id: String, title: String, filePath: String, knownSizeBytes: Long = 0L) {
         activeDownloads.remove(id)
-        
-        val file = File(filePath)
-        if (!file.exists()) {
-            showFailedNotification(id, title, "Dosya bulunamadı")
-            return
+
+        val isContentUri = filePath.startsWith("content://")
+        val fileUri: Uri?
+        val fileSize: Long
+
+        if (isContentUri) {
+            val parsed = Uri.parse(filePath)
+            fileUri = parsed
+            fileSize = try {
+                context.contentResolver.openFileDescriptor(parsed, "r")?.use { pfd ->
+                    pfd.statSize.takeIf { it > 0L }
+                }
+            } catch (_: Exception) {
+                null
+            } ?: knownSizeBytes
+        } else {
+            val file = File(filePath)
+            if (!file.exists()) {
+                showFailedNotification(id, title, "Dosya bulunamadı")
+                return
+            }
+            fileUri = buildShareableUri(file)
+            fileSize = file.length().takeIf { it > 0L } ?: knownSizeBytes
         }
-        
-        val fileUri = buildShareableUri(file)
         
         // file:// URI Android N+ üzerinde FileUriExposedException ile çökmeye yol açar.
         // Paylaşılabilir bir URI üretilemezse "oynat" aksiyonu hiç eklenmez.
@@ -261,17 +291,18 @@ class DownloadNotificationManager private constructor(private val context: Conte
             )
         }
         
+        val sizeText = formatBytes(fileSize)
         val notificationBuilder = NotificationCompat.Builder(context, CHANNEL_RESULT_ID)
             .setContentTitle("✓ İndirme tamamlandı")
             .setContentText(title)
-            .setSubText(formatBytes(file.length()))
+            .setSubText(sizeText)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setColor(context.getColor(R.color.teal_200))
             .setGroup(GROUP_DOWNLOADS)
             .setStyle(NotificationCompat.BigTextStyle()
-                .bigText("$title\n${formatBytes(file.length())} • Dosya kaydedildi ve izlemeye hazır!"))
+                .bigText("$title\n$sizeText • Dosya kaydedildi ve izlemeye hazır!"))
 
         openPendingIntent?.let {
             notificationBuilder.setContentIntent(it)
@@ -318,6 +349,9 @@ class DownloadNotificationManager private constructor(private val context: Conte
     fun showPausedNotification(id: String, title: String, downloadedBytes: Long, totalBytes: Long) {
         val state = activeDownloads[id] ?: return
         state.isPaused = true
+        state.lastSpeedBytes = -1L
+        state.lastSpeedTime = 0L
+        state.smoothedSpeedBps = 0.0
         
         val resumeIntent = Intent(context, DownloadActionReceiver::class.java).apply {
             action = ACTION_RESUME
@@ -347,6 +381,7 @@ class DownloadNotificationManager private constructor(private val context: Conte
             .setSubText("${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}")
             .setSmallIcon(android.R.drawable.ic_media_pause)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setColor(context.getColor(R.color.orange_warning))
             .setContentIntent(getAppPendingIntent(id))
@@ -430,6 +465,7 @@ class DownloadNotificationManager private constructor(private val context: Conte
             .setLargeIcon(largeIcon)
             .setProgress(100, progress, false)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setColor(context.getColor(R.color.purple_500))
             .setGroup(GROUP_DOWNLOADS)
@@ -448,11 +484,23 @@ class DownloadNotificationManager private constructor(private val context: Conte
         val etaText: String
     )
     
-    private fun calculateDownloadStats(state: DownloadState): DownloadStats {
-        val elapsedTime = (System.currentTimeMillis() - state.startTime) / 1000.0
-        val speed = if (elapsedTime > 0.1) state.downloadedBytes / elapsedTime else 0.0
-        val remainingBytes = maxOf(0, state.totalBytes - state.downloadedBytes)
-        val eta = if (speed > 0 && !state.isPaused) (remainingBytes / speed).toLong() else 0
+    private fun calculateDownloadStats(state: DownloadState, nowMs: Long = System.currentTimeMillis()): DownloadStats {
+        val dtMs = nowMs - state.lastSpeedTime
+        if (state.lastSpeedBytes >= 0L && dtMs >= 250L && !state.isPaused) {
+            val deltaBytes = (state.downloadedBytes - state.lastSpeedBytes).coerceAtLeast(0L)
+            val instantSpeed = (deltaBytes * 1000.0) / dtMs.toDouble()
+            state.smoothedSpeedBps = if (state.smoothedSpeedBps <= 0.0) {
+                instantSpeed
+            } else {
+                0.35 * instantSpeed + 0.65 * state.smoothedSpeedBps
+            }
+            state.lastSpeedBytes = state.downloadedBytes
+            state.lastSpeedTime = nowMs
+        }
+
+        val speed = state.smoothedSpeedBps
+        val remainingBytes = maxOf(0L, state.totalBytes - state.downloadedBytes)
+        val eta = if (speed > 0.0 && state.totalBytes > 0L && !state.isPaused) (remainingBytes / speed).toLong() else 0L
         
         val progressText = "${formatBytes(state.downloadedBytes)} / ${formatBytes(state.totalBytes)}"
         val speedText = if (state.isPaused) "Duraklatıldı" else formatSpeed(speed)
@@ -540,6 +588,7 @@ class DownloadNotificationManager private constructor(private val context: Conte
             .setGroup(GROUP_DOWNLOADS)
             .setGroupSummary(true)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setColor(context.getColor(R.color.purple_500))
             .setContentIntent(getAppPendingIntent("summary"))
